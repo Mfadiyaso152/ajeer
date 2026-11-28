@@ -29,10 +29,19 @@ export interface PermitListItem {
   updatedAtMs: number;
 }
 
+export interface ServiceProviderItem {
+  id: string;
+  name: string;
+  establishmentNumber: string;
+  createdAtMs: number;
+}
+
 interface FirebasePermitContextValue {
   permit: PermitData;
   allPermits: PermitListItem[];
+  serviceProviders: ServiceProviderItem[];
   loadingPermitsList: boolean;
+  loadingProviders: boolean;
   user: User | null;
   authReady: boolean;
   isAdmin: boolean;
@@ -40,6 +49,8 @@ interface FirebasePermitContextValue {
   authError: string | null;
   fetchPermitBySlug: (slug: string) => Promise<PermitData | null>;
   refreshAllPermits: () => Promise<void>;
+  addServiceProvider: (name: string, establishmentNumber: string) => Promise<ServiceProviderItem>;
+  deleteServiceProvider: (providerId: string) => Promise<void>;
   createPermitWithPermitNumber: (nextData: PermitData) => Promise<string>;
   updatePermitById: (permitId: string, nextData: PermitData) => Promise<string>;
   deletePermitById: (permitId: string) => Promise<void>;
@@ -86,7 +97,9 @@ function mapDocToPermitData(data: Record<string, unknown>): PermitData {
 export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [permit, setPermit] = useState<PermitData>(DEFAULT_PERMIT_DATA);
   const [allPermits, setAllPermits] = useState<PermitListItem[]>([]);
+  const [serviceProviders, setServiceProviders] = useState<ServiceProviderItem[]>([]);
   const [loadingPermitsList, setLoadingPermitsList] = useState<boolean>(false);
+  const [loadingProviders, setLoadingProviders] = useState<boolean>(false);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
@@ -113,6 +126,7 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
       } else {
         setIsAdmin(false);
         setAllPermits([]);
+        setServiceProviders([]);
         hasBootstrappedPrimaryRef.current = false;
       }
     });
@@ -195,11 +209,108 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
     }
   }, [isAdmin, user]);
 
+  const refreshServiceProviders = useCallback(async () => {
+    if (!isAdmin || !user) return;
+    setLoadingProviders(true);
+    try {
+      const snap = await getDocs(collection(db, 'serviceProviders'));
+      const list: ServiceProviderItem[] = [];
+      snap.forEach((docSnap) => {
+        const raw = docSnap.data() as Record<string, unknown>;
+        const ts = raw.createdAt as { toMillis?: () => number } | undefined;
+        const createdAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : 0;
+        const name = String(raw.name ?? '').trim();
+        const establishmentNumber = String(raw.establishmentNumber ?? '').trim();
+        if (name && establishmentNumber) {
+          list.push({
+            id: docSnap.id,
+            name,
+            establishmentNumber,
+            createdAtMs,
+          });
+        }
+      });
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      setServiceProviders(list);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'serviceProviders');
+    } finally {
+      setLoadingProviders(false);
+    }
+  }, [isAdmin, user]);
+
   useEffect(() => {
     if (isAdmin) {
       void refreshAllPermits();
+      void refreshServiceProviders();
     }
-  }, [isAdmin, refreshAllPermits]);
+  }, [isAdmin, refreshAllPermits, refreshServiceProviders]);
+
+  const addServiceProvider = useCallback(
+    async (name: string, establishmentNumber: string): Promise<ServiceProviderItem> => {
+      if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+        throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
+      }
+      const cleanName = name.trim().slice(0, 150);
+      const cleanNumber = establishmentNumber.trim().slice(0, 60);
+      if (!cleanName) {
+        throw new Error('يرجى إدخال اسم منشأة مقدم الخدمة.');
+      }
+      if (!cleanNumber) {
+        throw new Error('يرجى إدخال رقم منشأة مقدم الخدمة.');
+      }
+
+      const existing = serviceProviders.find(
+        (item) =>
+          item.name.toLowerCase() === cleanName.toLowerCase() &&
+          item.establishmentNumber.toLowerCase() === cleanNumber.toLowerCase(),
+      );
+      if (existing) {
+        throw new Error('هذه المنشأة ورقمها محفوظان مسبقاً في القائمة.');
+      }
+
+      setSaving(true);
+      try {
+        const docRef = await addDoc(collection(db, 'serviceProviders'), {
+          name: cleanName,
+          establishmentNumber: cleanNumber,
+          createdAt: serverTimestamp(),
+          createdBy: user.uid,
+        });
+        const createdItem: ServiceProviderItem = {
+          id: docRef.id,
+          name: cleanName,
+          establishmentNumber: cleanNumber,
+          createdAtMs: Date.now(),
+        };
+        await refreshServiceProviders();
+        return createdItem;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, 'serviceProviders');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [user, serviceProviders, refreshServiceProviders],
+  );
+
+  const deleteServiceProvider = useCallback(
+    async (providerId: string): Promise<void> => {
+      if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+        throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
+      }
+      setSaving(true);
+      try {
+        await deleteDoc(doc(db, 'serviceProviders', providerId));
+        await refreshServiceProviders();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `serviceProviders/${providerId}`);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [user, refreshServiceProviders],
+  );
 
   const fetchPermitBySlug = useCallback(async (slug: string): Promise<PermitData | null> => {
     const cleanSlug = slug.trim();
@@ -400,7 +511,9 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
       value={{
         permit,
         allPermits,
+        serviceProviders,
         loadingPermitsList,
+        loadingProviders,
         user,
         authReady,
         isAdmin,
@@ -408,6 +521,8 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         authError,
         fetchPermitBySlug,
         refreshAllPermits,
+        addServiceProvider,
+        deleteServiceProvider,
         createPermitWithPermitNumber,
         updatePermitById,
         deletePermitById,

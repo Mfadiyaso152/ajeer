@@ -247,6 +247,37 @@
         }
       },
       "required": ["userId", "serviceTopic", "message", "createdAt"]
+    },
+    "ServiceProvider": {
+      "title": "ServiceProvider",
+      "description": "Saved service provider establishment record for selecting in permit creation and PDF generation.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "description": "Service provider establishment name."
+        },
+        "establishmentNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Service provider establishment HRSD number."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the service provider was added."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the admin who created this saved service provider."
+        }
+      },
+      "required": ["name", "establishmentNumber", "createdAt", "createdBy"]
     }
   },
   "firestore": {
@@ -273,6 +304,12 @@
         "$ref": "#/entities/SupportInquiry"
       },
       "description": "User support inquiries submitted from the chat widget."
+    },
+    "/serviceProviders/{providerId}": {
+      "schema": {
+        "$ref": "#/entities/ServiceProvider"
+      },
+      "description": "Saved service provider establishments managed by the authorized admin."
     }
   }
 }

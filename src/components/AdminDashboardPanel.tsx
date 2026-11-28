@@ -146,12 +146,16 @@ async function compressLogoFile(file: File): Promise<string> {
 export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavigate }) => {
   const {
     allPermits,
+    serviceProviders,
     loadingPermitsList,
+    loadingProviders,
     user,
     authReady,
     isAdmin,
     saving,
     authError,
+    addServiceProvider,
+    deleteServiceProvider,
     createPermitWithPermitNumber,
     updatePermitById,
     deletePermitById,
@@ -167,6 +171,11 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [generatingPdfKey, setGeneratingPdfKey] = useState<string | null>(null);
+  const [addingProvider, setAddingProvider] = useState(false);
+  const [newProviderName, setNewProviderName] = useState('');
+  const [newProviderNumber, setNewProviderNumber] = useState('');
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -272,6 +281,9 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     });
     setCreatedSlug(null);
     setFeedback(null);
+    setAddingProvider(false);
+    setProviderError(null);
+    setConfirmDeleteProviderId(null);
     setMode('create');
   };
 
@@ -280,6 +292,9 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     setDraft({ ...data });
     setCreatedSlug(null);
     setFeedback(null);
+    setAddingProvider(false);
+    setProviderError(null);
+    setConfirmDeleteProviderId(null);
     setMode('edit');
   };
 
@@ -335,8 +350,11 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     if (!data.nationality.trim()) return 'يرجى إدخال الجنسية.';
     if (!data.occupation.trim()) return 'يرجى إدخال المهنة.';
     if (!data.birthDate.trim()) return 'يرجى إدخال تاريخ الميلاد.';
-    if (!data.secondEstablishmentName.trim()) return 'يرجى إدخال اسم المنشأة.';
-    if (!data.secondEstablishmentNumber.trim()) return 'يرجى إدخال رقم المنشأة.';
+    if (!data.secondEstablishmentName.trim()) return 'يرجى إدخال اسم المنشأة المستفيدة.';
+    if (!data.secondEstablishmentNumber.trim()) return 'يرجى إدخال رقم المنشأة المستفيدة.';
+    if (!data.firstEstablishmentName.trim() || !data.firstEstablishmentNumber.trim()) {
+      return 'يرجى اختيار منشأة مقدم الخدمة (أو إضافتها أولاً).';
+    }
     return null;
   };
 
@@ -352,10 +370,8 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
     const payload: PermitData = {
       ...draft,
-      firstEstablishmentName:
-        draft.firstEstablishmentName.trim() || draft.secondEstablishmentName.trim(),
-      firstEstablishmentNumber:
-        draft.firstEstablishmentNumber.trim() || draft.secondEstablishmentNumber.trim(),
+      firstEstablishmentName: draft.firstEstablishmentName.trim(),
+      firstEstablishmentNumber: draft.firstEstablishmentNumber.trim(),
     };
 
     try {
@@ -418,12 +434,92 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     updateField('permitNumber', candidate);
   };
 
+  const matchedSavedProvider = useMemo(() => {
+    const cleanName = draft.firstEstablishmentName.trim().toLowerCase();
+    const cleanNum = draft.firstEstablishmentNumber.trim().toLowerCase();
+    if (!cleanName || !cleanNum) return undefined;
+    return serviceProviders.find(
+      (item) =>
+        item.name.toLowerCase() === cleanName &&
+        item.establishmentNumber.toLowerCase() === cleanNum,
+    );
+  }, [draft.firstEstablishmentName, draft.firstEstablishmentNumber, serviceProviders]);
+
+  const selectedProviderSelectValue = matchedSavedProvider
+    ? matchedSavedProvider.id
+    : draft.firstEstablishmentName.trim() && draft.firstEstablishmentNumber.trim()
+      ? '__custom_existing__'
+      : '';
+
+  const handleSelectProvider = (value: string) => {
+    setConfirmDeleteProviderId(null);
+    if (!value) {
+      setDraft((prev) => ({
+        ...prev,
+        firstEstablishmentName: '',
+        firstEstablishmentNumber: '',
+      }));
+      return;
+    }
+    if (value === '__custom_existing__') {
+      return;
+    }
+    const found = serviceProviders.find((item) => item.id === value);
+    if (found) {
+      setDraft((prev) => ({
+        ...prev,
+        firstEstablishmentName: found.name,
+        firstEstablishmentNumber: found.establishmentNumber,
+      }));
+      if (feedback) setFeedback(null);
+    }
+  };
+
+  const handleSaveNewProvider = async () => {
+    setProviderError(null);
+    try {
+      const created = await addServiceProvider(newProviderName, newProviderNumber);
+      setDraft((prev) => ({
+        ...prev,
+        firstEstablishmentName: created.name,
+        firstEstablishmentNumber: created.establishmentNumber,
+      }));
+      setNewProviderName('');
+      setNewProviderNumber('');
+      setAddingProvider(false);
+    } catch (err) {
+      setProviderError(err instanceof Error ? err.message : 'تعذّر حفظ المنشأة.');
+    }
+  };
+
+  const handleDeleteSelectedProvider = async (providerId: string) => {
+    setProviderError(null);
+    try {
+      await deleteServiceProvider(providerId);
+      setConfirmDeleteProviderId(null);
+      setDraft((prev) => ({
+        ...prev,
+        firstEstablishmentName: '',
+        firstEstablishmentNumber: '',
+      }));
+    } catch (err) {
+      setProviderError(err instanceof Error ? err.message : 'تعذّر حذف المنشأة.');
+    }
+  };
+
   const handleDownloadPdf = async (permit: PermitData, sourceKey: string) => {
     setFeedback(null);
     if (!permit.workerName.trim()) {
       setFeedback({
         type: 'error',
         text: 'يرجى إدخال اسم العامل قبل تحميل ملف PDF.',
+      });
+      return;
+    }
+    if (!permit.firstEstablishmentName.trim() || !permit.firstEstablishmentNumber.trim()) {
+      setFeedback({
+        type: 'error',
+        text: 'يرجى اختيار منشأة مقدم الخدمة قبل تحميل ملف PDF.',
       });
       return;
     }
@@ -1227,44 +1323,177 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
             </div>
 
             <div className="border border-gray-200 rounded-xl bg-white overflow-hidden">
-              <div className="bg-[#f4f5f7] px-4 py-3 border-b border-gray-200">
+              <div className="bg-[#f4f5f7] px-4 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-gray-950">
-                  بيانات مقدم الخدمة (تظهر في ملف PDF — اختياري)
+                  بيانات مقدم الخدمة (تظهر في ملف PDF) *
                 </h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingProvider((prev) => !prev);
+                    setProviderError(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 text-[#1e7a43] hover:bg-emerald-100 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{addingProvider ? 'إغلاق الإضافة' : 'إضافة منشأة جديدة'}</span>
+                </button>
               </div>
-              <div className="p-4 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label htmlFor="firstEstablishmentName" className={labelClass}>
-                      المنشأة المقدمة للخدمة
-                    </label>
-                    <input
-                      id="firstEstablishmentName"
-                      type="text"
-                      maxLength={PERMIT_FIELD_LIMITS.firstEstablishmentName}
-                      value={draft.firstEstablishmentName}
-                      onChange={(e) => updateField('firstEstablishmentName', e.target.value)}
-                      className={inputClass}
-                    />
+
+              <div className="p-4 space-y-4">
+                <div>
+                  <label htmlFor="serviceProviderSelect" className={labelClass}>
+                    اختر المنشأة المقدمة للخدمة *
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      id="serviceProviderSelect"
+                      required
+                      disabled={loadingProviders}
+                      value={selectedProviderSelectValue}
+                      onChange={(e) => handleSelectProvider(e.target.value)}
+                      className={`${inputClass} flex-1 min-w-[220px]`}
+                    >
+                      <option value="">
+                        {loadingProviders
+                          ? 'جاري تحميل المنشآت المحفوظة...'
+                          : serviceProviders.length === 0
+                            ? 'لا توجد منشآت محفوظة — اضغط «إضافة منشأة جديدة»'
+                            : '— اختر منشأة مقدم الخدمة —'}
+                      </option>
+                      {selectedProviderSelectValue === '__custom_existing__' && (
+                        <option value="__custom_existing__">
+                          {draft.firstEstablishmentName} — {draft.firstEstablishmentNumber}
+                        </option>
+                      )}
+                      {serviceProviders.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.name} — {provider.establishmentNumber}
+                        </option>
+                      ))}
+                    </select>
+
+                    {matchedSavedProvider &&
+                      (confirmDeleteProviderId === matchedSavedProvider.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleDeleteSelectedProvider(matchedSavedProvider.id)}
+                            className="px-2.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            تأكيد الحذف
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProviderId(null)}
+                            className="px-2.5 py-2 rounded-lg border border-gray-300 text-xs font-semibold text-gray-600 cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProviderId(matchedSavedProvider.id)}
+                          title="حذف المنشأة المحددة من المحفوظات"
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>حذف</span>
+                        </button>
+                      ))}
                   </div>
-                  <div>
-                    <label htmlFor="firstEstablishmentNumber" className={labelClass}>
-                      رقم المنشأة المقدمة للخدمة
-                    </label>
-                    <input
-                      id="firstEstablishmentNumber"
-                      type="text"
-                      dir="ltr"
-                      maxLength={PERMIT_FIELD_LIMITS.firstEstablishmentNumber}
-                      value={draft.firstEstablishmentNumber}
-                      onChange={(e) => updateField('firstEstablishmentNumber', e.target.value)}
-                      className={`${inputClass} tabular-nums`}
-                    />
-                  </div>
+
+                  {draft.firstEstablishmentName.trim() && draft.firstEstablishmentNumber.trim() && (
+                    <div className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs text-gray-800 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-gray-600">المنشأة المختارة: </span>
+                        <span className="font-bold text-gray-950">{draft.firstEstablishmentName}</span>
+                      </div>
+                      <div>
+                        <span className="font-semibold text-gray-600">رقم المنشأة: </span>
+                        <span dir="ltr" className="font-bold text-gray-950 tabular-nums">
+                          {draft.firstEstablishmentNumber}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <p className="text-[11px] text-gray-500">
-                  في حال ترك هذه الخانات فارغة يتم استخدام بيانات المنشأة المستفيدة تلقائياً داخل ملف PDF.
-                </p>
+
+                {addingProvider && (
+                  <div className="rounded-xl border border-gray-200 bg-gray-50 p-3.5 space-y-3">
+                    <div className="text-xs font-bold text-gray-900">
+                      حفظ منشأة مقدم خدمة جديدة في القائمة
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="newProviderName" className={labelClass}>
+                          اسم المنشأة *
+                        </label>
+                        <input
+                          id="newProviderName"
+                          type="text"
+                          maxLength={PERMIT_FIELD_LIMITS.firstEstablishmentName}
+                          value={newProviderName}
+                          onChange={(e) => {
+                            setNewProviderName(e.target.value);
+                            if (providerError) setProviderError(null);
+                          }}
+                          className={inputClass}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="newProviderNumber" className={labelClass}>
+                          رقم المنشأة *
+                        </label>
+                        <input
+                          id="newProviderNumber"
+                          type="text"
+                          dir="ltr"
+                          maxLength={PERMIT_FIELD_LIMITS.firstEstablishmentNumber}
+                          value={newProviderNumber}
+                          onChange={(e) => {
+                            setNewProviderNumber(e.target.value);
+                            if (providerError) setProviderError(null);
+                          }}
+                          className={`${inputClass} tabular-nums`}
+                        />
+                      </div>
+                    </div>
+
+                    {providerError && (
+                      <div
+                        role="alert"
+                        className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700"
+                      >
+                        {providerError}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveNewProvider()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e7a43] hover:bg-[#166034] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{saving ? 'جاري الحفظ...' : 'حفظ المنشأة واختيارها'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddingProvider(false);
+                          setProviderError(null);
+                        }}
+                        className="px-3 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-100 text-xs font-semibold text-gray-700 cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

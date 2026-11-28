@@ -119,6 +119,16 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidServiceProvider(data) {
+      let keys = ['name', 'establishmentNumber', 'createdAt', 'createdBy'];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.establishmentNumber is string && data.establishmentNumber.size() >= 1 && data.establishmentNumber.size() <= 60
+        && data.createdAt is timestamp
+        && data.createdBy is string && data.createdBy == request.auth.uid && data.createdBy.size() >= 1 && data.createdBy.size() <= 128;
+    }
+
     // --- Collection Rules ---
     match /test/connection {
       allow get: if true;
@@ -205,6 +215,22 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    match /serviceProviders/{providerId} {
+      allow get: if isValidId(providerId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(providerId)
+        && isAdmin()
+        && isValidServiceProvider(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(providerId)
+        && isAdmin()
+        && isValidServiceProvider(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'establishmentNumber']);
+      allow delete: if isValidId(providerId) && isAdmin();
     }
   }
 }
