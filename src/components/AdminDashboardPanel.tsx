@@ -6,7 +6,6 @@ import {
   Copy,
   ExternalLink,
   FileDown,
-  ImagePlus,
   List,
   Lock,
   LogIn,
@@ -31,7 +30,6 @@ import {
   isValidPermitSlug,
 } from '../types/permit';
 import { generatePermitPdf } from '../utils/permitPdf';
-import { MockPlatformLogo } from './MockLogos';
 import { PermitDocumentView } from './PermitDocumentView';
 
 interface AdminDashboardPanelProps {
@@ -61,6 +59,7 @@ const EMPTY_NEW_PERMIT: PermitData = {
 
 const STATUS_PRESETS = ['ساري / فعال', 'موقوف مؤقتاً', 'منتهي الصلاحية'];
 const LAST_DATES_STORAGE_KEY = 'ajeer_admin_last_dates';
+const LAST_PROVIDER_STORAGE_KEY = 'ajeer_admin_last_provider';
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -103,44 +102,33 @@ function saveLastDates(startDate: string, endDate: string): void {
   }
 }
 
-async function compressLogoFile(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('تعذّر قراءة ملف الصورة.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('ملف الصورة غير صالح.'));
-      img.onload = () => {
-        const maxDim = 320;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('تعذّر تجهيز معالج الصور.'));
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-
-        let dataUrl = canvas.toDataURL('image/webp', 0.82);
-        if (dataUrl.length > PERMIT_FIELD_LIMITS.customLogoDataUrl) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-        }
-        if (dataUrl.length > PERMIT_FIELD_LIMITS.customLogoDataUrl) {
-          reject(new Error('حجم الشعار بعد الضغط لا يزال أكبر من الحد المسموح.'));
-          return;
-        }
-        resolve(dataUrl);
-      };
-      img.src = String(reader.result);
+function loadLastProvider(): { name: string; establishmentNumber: string } {
+  try {
+    const raw = window.localStorage.getItem(LAST_PROVIDER_STORAGE_KEY);
+    if (!raw) return { name: '', establishmentNumber: '' };
+    const parsed = JSON.parse(raw) as { name?: unknown; establishmentNumber?: unknown };
+    return {
+      name: typeof parsed.name === 'string' ? parsed.name.trim() : '',
+      establishmentNumber:
+        typeof parsed.establishmentNumber === 'string' ? parsed.establishmentNumber.trim() : '',
     };
-    reader.readAsDataURL(file);
-  });
+  } catch {
+    return { name: '', establishmentNumber: '' };
+  }
+}
+
+function saveLastProvider(name: string, establishmentNumber: string): void {
+  try {
+    const cleanName = name.trim();
+    const cleanNumber = establishmentNumber.trim();
+    if (!cleanName || !cleanNumber) return;
+    window.localStorage.setItem(
+      LAST_PROVIDER_STORAGE_KEY,
+      JSON.stringify({ name: cleanName, establishmentNumber: cleanNumber }),
+    );
+  } catch {
+    // Ignore storage access errors
+  }
 }
 
 export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavigate }) => {
@@ -169,7 +157,6 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [generatingPdfKey, setGeneratingPdfKey] = useState<string | null>(null);
   const [addingProvider, setAddingProvider] = useState(false);
   const [newProviderName, setNewProviderName] = useState('');
@@ -274,10 +261,23 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
   const handleOpenCreate = () => {
     const lastDates = loadLastDates();
+    const lastProvider = loadLastProvider();
+    const matchedLast =
+      lastProvider.name && lastProvider.establishmentNumber
+        ? serviceProviders.find(
+            (item) =>
+              item.name.toLowerCase() === lastProvider.name.toLowerCase() &&
+              item.establishmentNumber.toLowerCase() ===
+                lastProvider.establishmentNumber.toLowerCase(),
+          )
+        : undefined;
+
     setDraft({
       ...EMPTY_NEW_PERMIT,
       startDate: lastDates.startDate,
       endDate: lastDates.endDate,
+      firstEstablishmentName: matchedLast?.name ?? '',
+      firstEstablishmentNumber: matchedLast?.establishmentNumber ?? '',
     });
     setCreatedSlug(null);
     setFeedback(null);
@@ -287,34 +287,53 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     setMode('create');
   };
 
+  useEffect(() => {
+    if (
+      mode === 'create' &&
+      !loadingProviders &&
+      serviceProviders.length > 0 &&
+      !draft.firstEstablishmentName.trim() &&
+      !draft.firstEstablishmentNumber.trim()
+    ) {
+      const lastProvider = loadLastProvider();
+      if (lastProvider.name && lastProvider.establishmentNumber) {
+        const matched = serviceProviders.find(
+          (item) =>
+            item.name.toLowerCase() === lastProvider.name.toLowerCase() &&
+            item.establishmentNumber.toLowerCase() ===
+              lastProvider.establishmentNumber.toLowerCase(),
+        );
+        if (matched) {
+          setDraft((prev) => ({
+            ...prev,
+            firstEstablishmentName: matched.name,
+            firstEstablishmentNumber: matched.establishmentNumber,
+          }));
+        }
+      }
+    }
+  }, [
+    mode,
+    loadingProviders,
+    serviceProviders,
+    draft.firstEstablishmentName,
+    draft.firstEstablishmentNumber,
+  ]);
+
   const handleOpenEdit = (permitId: string, data: PermitData) => {
     setEditingId(permitId);
-    setDraft({ ...data });
+    setDraft({
+      ...data,
+      customLogoDataUrl: '',
+      platformTitle: 'التحقق من تصريح أجير',
+      platformSubtitle: 'تم التحقق من التصريح بنجاح.',
+    });
     setCreatedSlug(null);
     setFeedback(null);
     setAddingProvider(false);
     setProviderError(null);
     setConfirmDeleteProviderId(null);
     setMode('edit');
-  };
-
-  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingLogo(true);
-    setFeedback(null);
-    try {
-      const compressed = await compressLogoFile(file);
-      updateField('customLogoDataUrl', compressed);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'تعذّر معالجة الشعار.',
-      });
-    } finally {
-      setUploadingLogo(false);
-      e.target.value = '';
-    }
   };
 
   const trimmedPermitNumber = draft.permitNumber.trim();
@@ -372,18 +391,36 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       ...draft,
       firstEstablishmentName: draft.firstEstablishmentName.trim(),
       firstEstablishmentNumber: draft.firstEstablishmentNumber.trim(),
+      customLogoDataUrl: '',
+      platformTitle: 'التحقق من تصريح أجير',
+      platformSubtitle: 'تم التحقق من التصريح بنجاح.',
     };
 
     try {
       saveLastDates(payload.startDate, payload.endDate);
+      saveLastProvider(payload.firstEstablishmentName, payload.firstEstablishmentNumber);
       if (mode === 'create') {
         const slug = await createPermitWithPermitNumber(payload);
         setCreatedSlug(slug);
         setEditingId(slug);
-        setFeedback({
-          type: 'success',
-          text: 'تم إضافة التصريح الجديد وإنشاء رابط الصفحة بنفس رقم التصريح بنجاح.',
-        });
+        setGeneratingPdfKey('submit');
+        try {
+          await generatePermitPdf({ ...payload, permitNumber: slug });
+          setFeedback({
+            type: 'success',
+            text: 'تم حفظ التصريح، إنشاء الرابط، وتحميل ملف PDF بنجاح.',
+          });
+        } catch (pdfErr) {
+          setFeedback({
+            type: 'error',
+            text:
+              pdfErr instanceof Error
+                ? `تم حفظ التصريح بنجاح، لكن تعذّر تحميل PDF: ${pdfErr.message}`
+                : 'تم حفظ التصريح بنجاح، لكن تعذّر تحميل ملف PDF.',
+          });
+        } finally {
+          setGeneratingPdfKey(null);
+        }
       } else {
         const updatedSlug = await updatePermitById(editingId, payload);
         setEditingId(updatedSlug);
@@ -466,6 +503,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     }
     const found = serviceProviders.find((item) => item.id === value);
     if (found) {
+      saveLastProvider(found.name, found.establishmentNumber);
       setDraft((prev) => ({
         ...prev,
         firstEstablishmentName: found.name,
@@ -479,6 +517,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     setProviderError(null);
     try {
       const created = await addServiceProvider(newProviderName, newProviderNumber);
+      saveLastProvider(created.name, created.establishmentNumber);
       setDraft((prev) => ({
         ...prev,
         firstEstablishmentName: created.name,
@@ -1497,93 +1536,21 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
               </div>
             </div>
 
-            {/* Logo & Header Texts */}
-            <div className="border border-gray-200 rounded-xl bg-white overflow-hidden">
-              <div className="bg-[#f4f5f7] px-4 py-3 border-b border-gray-200">
-                <h4 className="text-sm font-bold text-gray-950">العنوان والشعار</h4>
-              </div>
-              <div className="p-4 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                  <div className="w-36 h-20 rounded-lg border border-gray-200 bg-white flex items-center justify-center p-2 shrink-0 overflow-hidden">
-                    {draft.customLogoDataUrl ? (
-                      <img
-                        src={draft.customLogoDataUrl}
-                        alt="معاينة الشعار"
-                        referrerPolicy="no-referrer"
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    ) : (
-                      <MockPlatformLogo size="sm" />
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="cursor-pointer inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-gray-900 text-white hover:bg-gray-800 text-xs font-semibold transition-colors">
-                      <ImagePlus className="w-4 h-4" aria-hidden="true" />
-                      <span>{uploadingLogo ? 'جاري الضغط...' : 'رفع شعار مخصص (اختياري)'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                        onChange={handleLogoUpload}
-                        disabled={uploadingLogo}
-                        className="sr-only"
-                      />
-                    </label>
-                    {draft.customLogoDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => updateField('customLogoDataUrl', '')}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 text-xs font-semibold transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>استعادة الشعارات الافتراضية</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="platformTitle" className={labelClass}>
-                    عنوان الصفحة
-                  </label>
-                  <input
-                    id="platformTitle"
-                    type="text"
-                    required
-                    maxLength={PERMIT_FIELD_LIMITS.platformTitle}
-                    value={draft.platformTitle}
-                    onChange={(e) => updateField('platformTitle', e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="platformSubtitle" className={labelClass}>
-                    العبارة التوضيحية أسفل الحالة
-                  </label>
-                  <input
-                    id="platformSubtitle"
-                    type="text"
-                    required
-                    maxLength={PERMIT_FIELD_LIMITS.platformSubtitle}
-                    value={draft.platformSubtitle}
-                    onChange={(e) => updateField('platformSubtitle', e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-              </div>
-            </div>
-
             {/* Submit Actions */}
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || generatingPdfKey !== null}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1e7a43] hover:bg-[#166034] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
                 {mode === 'create' ? (
                   <>
                     <PlusCircle className="w-4 h-4" aria-hidden="true" />
-                    <span>{saving ? 'جاري الإنشاء...' : 'إضافة التصريح وإنشاء الرابط'}</span>
+                    <span>
+                      {saving || generatingPdfKey === 'submit'
+                        ? 'جاري الحفظ وتحميل PDF...'
+                        : 'إضافة التصريح وتحميل PDF'}
+                    </span>
                   </>
                 ) : (
                   <>
