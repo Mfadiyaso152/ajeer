@@ -184,12 +184,12 @@ export async function generatePermitPdf(permit: PermitData): Promise<void> {
   ctx.drawImage(templateImg, 0, 0, BASE_WIDTH, BASE_HEIGHT);
 
   const permitNumber = permit.permitNumber.trim();
-  const providerName =
+  const providerName = permit.secondEstablishmentName.trim();
+  const providerNumber = permit.secondEstablishmentNumber.trim();
+  const beneficiaryName =
     permit.firstEstablishmentName.trim() || permit.secondEstablishmentName.trim();
-  const providerNumber =
+  const beneficiaryNumber =
     permit.firstEstablishmentNumber.trim() || permit.secondEstablishmentNumber.trim();
-  const beneficiaryName = permit.secondEstablishmentName.trim();
-  const beneficiaryNumber = permit.secondEstablishmentNumber.trim();
 
   // Clear placeholder QR area on the canvas (vector QR will be drawn directly into the PDF)
   ctx.fillStyle = '#ffffff';

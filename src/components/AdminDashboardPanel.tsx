@@ -190,7 +190,8 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
             d.workerName.toLowerCase().includes(query) ||
             d.permitNumber.toLowerCase().includes(query) ||
             d.workerIdNumber.toLowerCase().includes(query) ||
-            d.secondEstablishmentName.toLowerCase().includes(query)
+            d.secondEstablishmentName.toLowerCase().includes(query) ||
+            d.firstEstablishmentName.toLowerCase().includes(query)
           );
         })
       : [...allPermits];
@@ -369,10 +370,10 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     if (!data.nationality.trim()) return 'يرجى إدخال الجنسية.';
     if (!data.occupation.trim()) return 'يرجى إدخال المهنة.';
     if (!data.birthDate.trim()) return 'يرجى إدخال تاريخ الميلاد.';
-    if (!data.secondEstablishmentName.trim()) return 'يرجى إدخال اسم المنشأة المستفيدة.';
-    if (!data.secondEstablishmentNumber.trim()) return 'يرجى إدخال رقم المنشأة المستفيدة.';
+    if (!data.secondEstablishmentName.trim()) return 'يرجى إدخال اسم منشأة مقدم الخدمة.';
+    if (!data.secondEstablishmentNumber.trim()) return 'يرجى إدخال رقم منشأة مقدم الخدمة.';
     if (!data.firstEstablishmentName.trim() || !data.firstEstablishmentNumber.trim()) {
-      return 'يرجى اختيار منشأة مقدم الخدمة (أو إضافتها أولاً).';
+      return 'يرجى اختيار المنشأة المستفيدة من الخدمة (أو إضافتها أولاً).';
     }
     return null;
   };
@@ -471,6 +472,11 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     updateField('permitNumber', candidate);
   };
 
+  const generateRandomEstablishmentNumber = (): string => {
+    const digits = Array.from({ length: 6 }, () => Math.floor(Math.random() * 10)).join('');
+    return `1-1${digits}`;
+  };
+
   const matchedSavedProvider = useMemo(() => {
     const cleanName = draft.firstEstablishmentName.trim().toLowerCase();
     const cleanNum = draft.firstEstablishmentNumber.trim().toLowerCase();
@@ -558,7 +564,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     if (!permit.firstEstablishmentName.trim() || !permit.firstEstablishmentNumber.trim()) {
       setFeedback({
         type: 'error',
-        text: 'يرجى اختيار منشأة مقدم الخدمة قبل تحميل ملف PDF.',
+        text: 'يرجى اختيار المنشأة المستفيدة من الخدمة قبل تحميل ملف PDF.',
       });
       return;
     }
@@ -954,7 +960,8 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                           </div>
 
                           <div className="text-xs text-gray-600 space-y-1 pt-1">
-                            <div>المنشأة: {item.data.secondEstablishmentName}</div>
+                            <div>مقدم الخدمة: {item.data.secondEstablishmentName}</div>
+                            <div>المستفيد من الخدمة: {item.data.firstEstablishmentName}</div>
                             {addedDateLabel && (
                               <div className="text-[11px] text-gray-400">
                                 تاريخ الإضافة: {addedDateLabel}
@@ -1326,7 +1333,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
             {/* Establishments Details */}
             <div className="border border-gray-200 rounded-xl bg-white overflow-hidden">
               <div className="bg-[#f4f5f7] px-4 py-3 border-b border-gray-200">
-                <h4 className="text-sm font-bold text-gray-950">بيانات المنشأة المستفيدة من الخدمة</h4>
+                <h4 className="text-sm font-bold text-gray-950">بيانات مقدم الخدمة</h4>
               </div>
               <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1344,9 +1351,27 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                   />
                 </div>
                 <div>
-                  <label htmlFor="secondEstablishmentNumber" className={labelClass}>
-                    رقم المنشأة *
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label
+                      htmlFor="secondEstablishmentNumber"
+                      className="text-xs font-semibold text-gray-700"
+                    >
+                      رقم المنشأة *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateField(
+                          'secondEstablishmentNumber',
+                          generateRandomEstablishmentNumber(),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-[#1e7a43] hover:bg-emerald-100 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Shuffle className="w-3 h-3" aria-hidden="true" />
+                      <span>تلقائي</span>
+                    </button>
+                  </div>
                   <input
                     id="secondEstablishmentNumber"
                     type="text"
@@ -1364,7 +1389,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
             <div className="border border-gray-200 rounded-xl bg-white overflow-hidden">
               <div className="bg-[#f4f5f7] px-4 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-gray-950">
-                  بيانات مقدم الخدمة (تظهر في ملف PDF) *
+                  بيانات المنشأة المستفيدة من الخدمة (تظهر في ملف PDF) *
                 </h4>
                 <button
                   type="button"
@@ -1382,7 +1407,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
               <div className="p-4 space-y-4">
                 <div>
                   <label htmlFor="serviceProviderSelect" className={labelClass}>
-                    اختر المنشأة المقدمة للخدمة *
+                    اختر المنشأة المستفيدة من الخدمة *
                   </label>
                   <div className="flex flex-wrap items-center gap-2">
                     <select
@@ -1398,7 +1423,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                           ? 'جاري تحميل المنشآت المحفوظة...'
                           : serviceProviders.length === 0
                             ? 'لا توجد منشآت محفوظة — اضغط «إضافة منشأة جديدة»'
-                            : '— اختر منشأة مقدم الخدمة —'}
+                            : '— اختر المنشأة المستفيدة من الخدمة —'}
                       </option>
                       {selectedProviderSelectValue === '__custom_existing__' && (
                         <option value="__custom_existing__">
@@ -1463,7 +1488,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                 {addingProvider && (
                   <div className="rounded-xl border border-gray-200 bg-gray-50 p-3.5 space-y-3">
                     <div className="text-xs font-bold text-gray-900">
-                      حفظ منشأة مقدم خدمة جديدة في القائمة
+                      حفظ منشأة مستفيدة جديدة في القائمة
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -1483,9 +1508,25 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                         />
                       </div>
                       <div>
-                        <label htmlFor="newProviderNumber" className={labelClass}>
-                          رقم المنشأة *
-                        </label>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <label
+                            htmlFor="newProviderNumber"
+                            className="text-xs font-semibold text-gray-700"
+                          >
+                            رقم المنشأة *
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewProviderNumber(generateRandomEstablishmentNumber());
+                              if (providerError) setProviderError(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-[#1e7a43] hover:bg-emerald-100 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                          >
+                            <Shuffle className="w-3 h-3" aria-hidden="true" />
+                            <span>تلقائي</span>
+                          </button>
+                        </div>
                         <input
                           id="newProviderNumber"
                           type="text"
