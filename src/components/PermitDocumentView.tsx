@@ -1,5 +1,9 @@
 import React from 'react';
-import { PermitData } from '../types/permit';
+import {
+  DEFAULT_BENEFICIARY_NAME,
+  DEFAULT_BENEFICIARY_NUMBER,
+  PermitData,
+} from '../types/permit';
 import { MockOrganizationLogo, MockPlatformLogo } from './MockLogos';
 
 interface PermitDocumentViewProps {
@@ -153,10 +157,10 @@ export const PermitDocumentView: React.FC<PermitDocumentViewProps> = ({ permit, 
 
         {/* Card 4: Service Beneficiary Details */}
         <SectionCard title="بيانات المنشأة المستفيدة من الخدمة">
-          <DataRow label="اسم المنشأة" value={permit.firstEstablishmentName} />
+          <DataRow label="اسم المنشأة" value={DEFAULT_BENEFICIARY_NAME} />
           <DataRow
             label="رقم المنشأة"
-            value={permit.firstEstablishmentNumber}
+            value={DEFAULT_BENEFICIARY_NUMBER}
             ltrValue
           />
         </SectionCard>

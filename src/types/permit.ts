@@ -59,6 +59,22 @@ export const PAGE_FIELD_LIMITS = {
   content: 8000,
 } as const;
 
+export const DEFAULT_BENEFICIARY_NAME = 'شركة واترماستر المحدودة';
+export const DEFAULT_BENEFICIARY_NUMBER = '1-2902058';
+
+export function normalizeEstablishmentName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function isWatermasterEstablishmentName(value: string): boolean {
+  const normalized = normalizeEstablishmentName(value);
+  return (
+    normalized === normalizeEstablishmentName(DEFAULT_BENEFICIARY_NAME) ||
+    normalized === 'واترماستر' ||
+    normalized === 'واتر ماستر'
+  );
+}
+
 export function sanitizePermitPayload(raw: PermitData): PermitData {
   const trimClamp = (value: string, max: number, fallback: string): string => {
     const trimmed = value.trim();
@@ -70,6 +86,17 @@ export function sanitizePermitPayload(raw: PermitData): PermitData {
     const trimmed = value.trim();
     return PERMIT_DATE_PATTERN.test(trimmed) ? trimmed : fallback;
   };
+
+  const secondEstablishmentName = trimClamp(
+    raw.secondEstablishmentName,
+    PERMIT_FIELD_LIMITS.secondEstablishmentName,
+    'مؤسسة نماذج التميز للمقاولات',
+  );
+  const secondEstablishmentNumber = trimClamp(
+    raw.secondEstablishmentNumber,
+    PERMIT_FIELD_LIMITS.secondEstablishmentNumber,
+    '1-1496479',
+  );
 
   return {
     permitNumber: trimClamp(raw.permitNumber, PERMIT_FIELD_LIMITS.permitNumber, 'غير مقدم'),
@@ -87,26 +114,10 @@ export function sanitizePermitPayload(raw: PermitData): PermitData {
     occupation: trimClamp(raw.occupation, PERMIT_FIELD_LIMITS.occupation, 'مندوب مبيعات'),
     gender: trimClamp(raw.gender, PERMIT_FIELD_LIMITS.gender, 'ذكر'),
     birthDate: validDateOrFallback(raw.birthDate, '1992-05-15'),
-    firstEstablishmentName: trimClamp(
-      raw.firstEstablishmentName,
-      PERMIT_FIELD_LIMITS.firstEstablishmentName,
-      'شركة واترماستر المحدودة',
-    ),
-    firstEstablishmentNumber: trimClamp(
-      raw.firstEstablishmentNumber,
-      PERMIT_FIELD_LIMITS.firstEstablishmentNumber,
-      '1-2902058',
-    ),
-    secondEstablishmentName: trimClamp(
-      raw.secondEstablishmentName,
-      PERMIT_FIELD_LIMITS.secondEstablishmentName,
-      'مؤسسة نماذج التميز للمقاولات',
-    ),
-    secondEstablishmentNumber: trimClamp(
-      raw.secondEstablishmentNumber,
-      PERMIT_FIELD_LIMITS.secondEstablishmentNumber,
-      '1-1496479',
-    ),
+    firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
+    firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+    secondEstablishmentName,
+    secondEstablishmentNumber,
     customLogoDataUrl:
       raw.customLogoDataUrl && raw.customLogoDataUrl.length <= PERMIT_FIELD_LIMITS.customLogoDataUrl
         ? raw.customLogoDataUrl

@@ -7,6 +7,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -15,15 +16,23 @@ import {
 import { DEFAULT_PERMIT_DATA } from '../data/defaultPermit';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
-  DEFAULT_PERMIT_DOC_ID,
   OperationType,
+  QUOTA_EXCEEDED_USER_MESSAGE,
   auth,
   db,
   googleProvider,
   handleFirestoreError,
+  isQuotaExceededError,
   testConnection,
 } from '../lib/firebase';
-import { PermitData, isValidPermitSlug, sanitizePermitPayload } from '../types/permit';
+import {
+  DEFAULT_BENEFICIARY_NAME,
+  DEFAULT_BENEFICIARY_NUMBER,
+  PermitData,
+  isValidPermitSlug,
+  isWatermasterEstablishmentName,
+  sanitizePermitPayload,
+} from '../types/permit';
 
 export interface PermitListItem {
   id: string;
@@ -49,8 +58,10 @@ interface FirebasePermitContextValue {
   isAdmin: boolean;
   saving: boolean;
   authError: string | null;
+  quotaError: string | null;
   fetchPermitBySlug: (slug: string) => Promise<PermitData | null>;
   refreshAllPermits: () => Promise<void>;
+  retryQuotaConnection: () => Promise<void>;
   addServiceProvider: (name: string, establishmentNumber: string) => Promise<ServiceProviderItem>;
   deleteServiceProvider: (providerId: string) => Promise<void>;
   createPermitWithPermitNumber: (nextData: PermitData) => Promise<string>;
@@ -96,18 +107,56 @@ function mapDocToPermitData(data: Record<string, unknown>): PermitData {
   });
 }
 
+export const DEFAULT_WATERMASTER_PROVIDER_ID = '__default_watermaster__';
+
+const WATERMASTER_ONLY_PROVIDERS: ServiceProviderItem[] = [
+  {
+    id: DEFAULT_WATERMASTER_PROVIDER_ID,
+    name: DEFAULT_BENEFICIARY_NAME,
+    establishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+    createdAtMs: 0,
+  },
+];
+
+const WRITE_TIMEOUT_MS = 7500;
+const WRITE_TIMEOUT_MESSAGE =
+  'تعذّر حفظ التعديلات في قاعدة البيانات (انتهت مهلة الانتظار أو تم بلوغ الحد اليومي المجاني للكتابة في Firestore). يمكنك تحميل ملف PDF مباشرة بالبيانات الحالية.';
+
+async function withWriteTimeout<T>(
+  promise: Promise<T>,
+  timeoutMessage = WRITE_TIMEOUT_MESSAGE,
+): Promise<T> {
+  let timerId: number | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timerId = window.setTimeout(() => {
+          reject(new Error(timeoutMessage));
+        }, WRITE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+  }
+}
+
 export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [permit, setPermit] = useState<PermitData>(DEFAULT_PERMIT_DATA);
   const [allPermits, setAllPermits] = useState<PermitListItem[]>([]);
-  const [serviceProviders, setServiceProviders] = useState<ServiceProviderItem[]>([]);
+  const [serviceProviders] = useState<ServiceProviderItem[]>(WATERMASTER_ONLY_PROVIDERS);
   const [loadingPermitsList, setLoadingPermitsList] = useState<boolean>(false);
-  const [loadingProviders, setLoadingProviders] = useState<boolean>(false);
+  const [loadingProviders] = useState<boolean>(false);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const hasBootstrappedPrimaryRef = useRef<boolean>(false);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
+  const hasFetchedAdminDataRef = useRef<boolean>(false);
+  const permitCacheRef = useRef<Map<string, PermitData>>(new Map());
 
   useEffect(() => {
     void testConnection();
@@ -128,8 +177,8 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
       } else {
         setIsAdmin(false);
         setAllPermits([]);
-        setServiceProviders([]);
-        hasBootstrappedPrimaryRef.current = false;
+        setQuotaError(null);
+        hasFetchedAdminDataRef.current = false;
       }
     });
 
@@ -140,201 +189,100 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
     if (!isAdmin || !user) return;
     setLoadingPermitsList(true);
     try {
-      const snap = await getDocs(collection(db, 'permits'));
+      const snap = await getDocs(query(collection(db, 'permits'), limit(200)));
       const items: PermitListItem[] = [];
       snap.forEach((docSnap) => {
         const raw = docSnap.data() as Record<string, unknown>;
         const ts = raw.updatedAt as { toMillis?: () => number } | undefined;
         const updatedAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : 0;
+        const normalizedData = mapDocToPermitData(raw);
         items.push({
           id: docSnap.id,
-          data: mapDocToPermitData(raw),
+          data: normalizedData,
           updatedAtMs,
         });
       });
 
-      // Migrate legacy default_demo doc if it exists so the primary permit lives under its permitNumber slug
-      const legacyDefaultIndex = items.findIndex((item) => item.id === DEFAULT_PERMIT_DOC_ID);
-      if (legacyDefaultIndex !== -1) {
-        const legacyItem = items[legacyDefaultIndex];
-        const targetSlug = isValidPermitSlug(legacyItem.data.permitNumber)
-          ? legacyItem.data.permitNumber.trim()
-          : DEFAULT_PERMIT_DATA.permitNumber;
-        const migratedData = sanitizePermitPayload({
-          ...legacyItem.data,
-          permitNumber: targetSlug,
-        });
-        const targetExists = items.some((item) => item.id === targetSlug);
-        if (!targetExists) {
-          await setDoc(doc(db, 'permits', targetSlug), {
-            ...migratedData,
-            updatedAt: serverTimestamp(),
-            updatedBy: user.uid,
-          });
-          items[legacyDefaultIndex] = {
-            id: targetSlug,
-            data: migratedData,
-            updatedAtMs: Date.now(),
-          };
-        } else {
-          items.splice(legacyDefaultIndex, 1);
-        }
-        try {
-          await deleteDoc(doc(db, 'permits', DEFAULT_PERMIT_DOC_ID));
-        } catch {
-          // Ignore if legacy document deletion is restricted
-        }
-      }
-
-      // Ensure the primary permit exists on first admin load when no permits are saved yet
-      if (items.length === 0 && !hasBootstrappedPrimaryRef.current) {
-        hasBootstrappedPrimaryRef.current = true;
-        const primarySlug = DEFAULT_PERMIT_DATA.permitNumber;
-        const primaryData = sanitizePermitPayload(DEFAULT_PERMIT_DATA);
-        await setDoc(doc(db, 'permits', primarySlug), {
-          ...primaryData,
-          updatedAt: serverTimestamp(),
-          updatedBy: user.uid,
-        });
-        items.push({ id: primarySlug, data: primaryData, updatedAtMs: Date.now() });
-        setPermit(primaryData);
-      } else {
-        hasBootstrappedPrimaryRef.current = true;
-      }
-
       items.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
       setAllPermits(items);
+      if (items.length > 0) {
+        setPermit(items[0].data);
+      }
+      setQuotaError(null);
     } catch (error) {
+      if (isQuotaExceededError(error)) {
+        setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, 'permits');
     } finally {
       setLoadingPermitsList(false);
     }
   }, [isAdmin, user]);
 
-  const refreshServiceProviders = useCallback(async () => {
-    if (!isAdmin || !user) return;
-    setLoadingProviders(true);
-    try {
-      const snap = await getDocs(collection(db, 'serviceProviders'));
-      const list: ServiceProviderItem[] = [];
-      snap.forEach((docSnap) => {
-        const raw = docSnap.data() as Record<string, unknown>;
-        const ts = raw.createdAt as { toMillis?: () => number } | undefined;
-        const createdAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : 0;
-        const name = String(raw.name ?? '').trim();
-        const establishmentNumber = String(raw.establishmentNumber ?? '').trim();
-        if (name && establishmentNumber) {
-          list.push({
-            id: docSnap.id,
-            name,
-            establishmentNumber,
-            createdAtMs,
-          });
+  useEffect(() => {
+    if (isAdmin && !hasFetchedAdminDataRef.current) {
+      hasFetchedAdminDataRef.current = true;
+      void refreshAllPermits().catch((err) => {
+        if (isQuotaExceededError(err)) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
         }
       });
-      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      setServiceProviders(list);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'serviceProviders');
-    } finally {
-      setLoadingProviders(false);
     }
-  }, [isAdmin, user]);
-
-  useEffect(() => {
-    if (isAdmin) {
-      void refreshAllPermits();
-      void refreshServiceProviders();
-    }
-  }, [isAdmin, refreshAllPermits, refreshServiceProviders]);
+  }, [isAdmin, refreshAllPermits]);
 
   const addServiceProvider = useCallback(
-    async (name: string, establishmentNumber: string): Promise<ServiceProviderItem> => {
-      if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
-        throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
-      }
-      const cleanName = name.trim().slice(0, 150);
-      const cleanNumber = establishmentNumber.trim().slice(0, 60);
-      if (!cleanName) {
-        throw new Error('يرجى إدخال اسم منشأة مقدم الخدمة.');
-      }
-      if (!cleanNumber) {
-        throw new Error('يرجى إدخال رقم منشأة مقدم الخدمة.');
-      }
-
-      const existing = serviceProviders.find(
-        (item) =>
-          item.name.toLowerCase() === cleanName.toLowerCase() &&
-          item.establishmentNumber.toLowerCase() === cleanNumber.toLowerCase(),
-      );
-      if (existing) {
-        throw new Error('هذه المنشأة ورقمها محفوظان مسبقاً في القائمة.');
-      }
-
-      setSaving(true);
-      try {
-        const docRef = await addDoc(collection(db, 'serviceProviders'), {
-          name: cleanName,
-          establishmentNumber: cleanNumber,
-          createdAt: serverTimestamp(),
-          createdBy: user.uid,
-        });
-        const createdItem: ServiceProviderItem = {
-          id: docRef.id,
-          name: cleanName,
-          establishmentNumber: cleanNumber,
-          createdAtMs: Date.now(),
-        };
-        await refreshServiceProviders();
-        return createdItem;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, 'serviceProviders');
-      } finally {
-        setSaving(false);
-      }
+    async (): Promise<ServiceProviderItem> => {
+      return WATERMASTER_ONLY_PROVIDERS[0];
     },
-    [user, serviceProviders, refreshServiceProviders],
+    [],
   );
 
-  const deleteServiceProvider = useCallback(
-    async (providerId: string): Promise<void> => {
-      if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
-        throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
-      }
-      setSaving(true);
-      try {
-        await deleteDoc(doc(db, 'serviceProviders', providerId));
-        await refreshServiceProviders();
-      } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `serviceProviders/${providerId}`);
-      } finally {
-        setSaving(false);
-      }
-    },
-    [user, refreshServiceProviders],
-  );
+  const deleteServiceProvider = useCallback(async (): Promise<void> => {
+    return;
+  }, []);
 
-  const fetchPermitBySlug = useCallback(async (slug: string): Promise<PermitData | null> => {
-    const cleanSlug = slug.trim();
-    if (!/^[a-zA-Z0-9_-]+$/.test(cleanSlug) || cleanSlug.length > 128) {
-      return null;
-    }
-    const permitPath = `permits/${cleanSlug}`;
-    try {
-      const snap = await getDoc(doc(db, 'permits', cleanSlug));
-      if (!snap.exists()) {
+  const fetchPermitBySlug = useCallback(
+    async (slug: string): Promise<PermitData | null> => {
+      const cleanSlug = slug.trim();
+      if (!/^[a-zA-Z0-9_-]+$/.test(cleanSlug) || cleanSlug.length > 128) {
         return null;
       }
-      return mapDocToPermitData(snap.data() as Record<string, unknown>);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, permitPath);
-    }
-  }, []);
+      const inList = allPermits.find((item) => item.id === cleanSlug);
+      if (inList) {
+        permitCacheRef.current.set(cleanSlug, inList.data);
+        return inList.data;
+      }
+      const cached = permitCacheRef.current.get(cleanSlug);
+      if (cached) {
+        return cached;
+      }
+      const permitPath = `permits/${cleanSlug}`;
+      try {
+        const snap = await getDoc(doc(db, 'permits', cleanSlug));
+        if (!snap.exists()) {
+          return null;
+        }
+        const mapped = mapDocToPermitData(snap.data() as Record<string, unknown>);
+        permitCacheRef.current.set(cleanSlug, mapped);
+        return mapped;
+      } catch (error) {
+        if (isQuotaExceededError(error)) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+        }
+        handleFirestoreError(error, OperationType.GET, permitPath);
+      }
+    },
+    [allPermits],
+  );
 
   const createPermitWithPermitNumber = useCallback(
     async (nextData: PermitData): Promise<string> => {
       if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
         throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
+      }
+      if (quotaError) {
+        throw new Error(quotaError);
       }
       const slug = nextData.permitNumber.trim();
       if (!isValidPermitSlug(slug)) {
@@ -368,49 +316,88 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         );
       }
 
-      setSaving(true);
-      try {
-        const permitPath = `permits/${slug}`;
-        const existingSnap = await getDoc(doc(db, 'permits', slug));
-        if (existingSnap.exists()) {
-          throw new Error(
-            `تنبيه: رقم التصريح "${slug}" مسجل مسبقاً! يرجى إدخال رقم تصريح جديد غير مكرر.`,
-          );
-        }
-
-        const workerIdSnap = await getDocs(
-          query(collection(db, 'permits'), where('workerIdNumber', '==', cleanWorkerId)),
+      const cleanProviderName = nextData.secondEstablishmentName.trim();
+      if (cleanProviderName && isWatermasterEstablishmentName(cleanProviderName)) {
+        throw new Error(
+          'تنبيه: مستحيل تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (شركة واترماستر المحدودة)! يرجى تغيير اسم مقدم الخدمة.',
         );
-        if (!workerIdSnap.empty) {
-          throw new Error(
-            `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في عقد آخر! لا يمكن إكمال الإضافة برقم إقامة مكرر.`,
+      }
+
+      setSaving(true);
+      const permitPath = `permits/${slug}`;
+      try {
+        if (allPermits.length === 0) {
+          const existingSnap = await withWriteTimeout(getDoc(doc(db, 'permits', slug)));
+          if (existingSnap.exists()) {
+            throw new Error(
+              `تنبيه: رقم التصريح "${slug}" مسجل مسبقاً! يرجى إدخال رقم تصريح جديد غير مكرر.`,
+            );
+          }
+
+          const workerIdSnap = await withWriteTimeout(
+            getDocs(
+              query(collection(db, 'permits'), where('workerIdNumber', '==', cleanWorkerId), limit(1)),
+            ),
           );
+          if (!workerIdSnap.empty) {
+            throw new Error(
+              `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في عقد آخر! لا يمكن إكمال الإضافة برقم إقامة مكرر.`,
+            );
+          }
         }
 
-        const sanitized = sanitizePermitPayload({ ...nextData, permitNumber: slug });
-        try {
-          await setDoc(doc(db, 'permits', slug), {
+        const sanitized = sanitizePermitPayload({
+          ...nextData,
+          permitNumber: slug,
+          firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
+          firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+        });
+        await withWriteTimeout(
+          setDoc(doc(db, 'permits', slug), {
             ...sanitized,
             updatedAt: serverTimestamp(),
             updatedBy: user.uid,
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, permitPath);
-        }
+          }),
+        );
 
-        await refreshAllPermits();
+        const newItem: PermitListItem = {
+          id: slug,
+          data: sanitized,
+          updatedAtMs: Date.now(),
+        };
+        setAllPermits((prev) => [newItem, ...prev.filter((item) => item.id !== slug)]);
+        permitCacheRef.current.set(slug, sanitized);
+        setPermit(sanitized);
+        setQuotaError(null);
         return slug;
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.message.includes('تنبيه:') || error.message === WRITE_TIMEOUT_MESSAGE)
+        ) {
+          if (error.message === WRITE_TIMEOUT_MESSAGE) {
+            setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+          }
+          throw error;
+        }
+        if (isQuotaExceededError(error)) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+        }
+        handleFirestoreError(error, OperationType.CREATE, permitPath);
       } finally {
         setSaving(false);
       }
     },
-    [user, allPermits, refreshAllPermits],
+    [user, allPermits, quotaError],
   );
 
   const updatePermitById = useCallback(
     async (permitId: string, nextData: PermitData): Promise<string> => {
       if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
         throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
+      }
+      if (quotaError) {
+        throw new Error(quotaError);
       }
       const nextSlug = nextData.permitNumber.trim();
       if (!isValidPermitSlug(nextSlug)) {
@@ -447,51 +434,95 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         );
       }
 
+      const cleanProviderName = nextData.secondEstablishmentName.trim();
+      if (cleanProviderName && isWatermasterEstablishmentName(cleanProviderName)) {
+        throw new Error(
+          'تنبيه: مستحيل تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (شركة واترماستر المحدودة)! يرجى تغيير اسم مقدم الخدمة.',
+        );
+      }
+
       setSaving(true);
       const targetPath = `permits/${nextSlug}`;
       try {
-        const workerIdSnap = await getDocs(
-          query(collection(db, 'permits'), where('workerIdNumber', '==', cleanWorkerId)),
-        );
-        const conflictingDoc = workerIdSnap.docs.find((d) => d.id !== permitId);
-        if (conflictingDoc) {
-          throw new Error(
-            `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في عقد آخر! لا يمكن إكمال الحفظ برقم إقامة مكرر.`,
+        if (allPermits.length === 0) {
+          const workerIdSnap = await withWriteTimeout(
+            getDocs(
+              query(collection(db, 'permits'), where('workerIdNumber', '==', cleanWorkerId), limit(2)),
+            ),
+          );
+          const conflictingDoc = workerIdSnap.docs.find((d) => d.id !== permitId);
+          if (conflictingDoc) {
+            throw new Error(
+              `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في عقد آخر! لا يمكن إكمال الحفظ برقم إقامة مكرر.`,
+            );
+          }
+        }
+
+        const sanitized = sanitizePermitPayload({
+          ...nextData,
+          permitNumber: nextSlug,
+          firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
+          firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+        });
+
+        if (nextSlug !== permitId) {
+          if (allPermits.length === 0) {
+            const existingSnap = await withWriteTimeout(getDoc(doc(db, 'permits', nextSlug)));
+            if (existingSnap.exists()) {
+              throw new Error(`تنبيه: يوجد تصريح آخر مسجل مسبقاً برقم "${nextSlug}".`);
+            }
+          }
+          await withWriteTimeout(
+            setDoc(doc(db, 'permits', nextSlug), {
+              ...sanitized,
+              updatedAt: serverTimestamp(),
+              updatedBy: user.uid,
+            }),
+          );
+          await withWriteTimeout(deleteDoc(doc(db, 'permits', permitId)));
+        } else {
+          await withWriteTimeout(
+            setDoc(doc(db, 'permits', permitId), {
+              ...sanitized,
+              updatedAt: serverTimestamp(),
+              updatedBy: user.uid,
+            }),
           );
         }
 
-        const sanitized = sanitizePermitPayload({ ...nextData, permitNumber: nextSlug });
-        if (nextSlug !== permitId) {
-          const existingSnap = await getDoc(doc(db, 'permits', nextSlug));
-          if (existingSnap.exists()) {
-            throw new Error(`تنبيه: يوجد تصريح آخر مسجل مسبقاً برقم "${nextSlug}".`);
-          }
-          await setDoc(doc(db, 'permits', nextSlug), {
-            ...sanitized,
-            updatedAt: serverTimestamp(),
-            updatedBy: user.uid,
-          });
-          await deleteDoc(doc(db, 'permits', permitId));
-        } else {
-          await setDoc(doc(db, 'permits', permitId), {
-            ...sanitized,
-            updatedAt: serverTimestamp(),
-            updatedBy: user.uid,
-          });
-        }
-
-        await refreshAllPermits();
+        const updatedItem: PermitListItem = {
+          id: nextSlug,
+          data: sanitized,
+          updatedAtMs: Date.now(),
+        };
+        setAllPermits((prev) => [
+          updatedItem,
+          ...prev.filter((item) => item.id !== permitId && item.id !== nextSlug),
+        ]);
+        permitCacheRef.current.delete(permitId);
+        permitCacheRef.current.set(nextSlug, sanitized);
+        setPermit(sanitized);
+        setQuotaError(null);
         return nextSlug;
       } catch (error) {
-        if (error instanceof Error && error.message.includes('تنبيه:')) {
+        if (
+          error instanceof Error &&
+          (error.message.includes('تنبيه:') || error.message === WRITE_TIMEOUT_MESSAGE)
+        ) {
+          if (error.message === WRITE_TIMEOUT_MESSAGE) {
+            setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+          }
           throw error;
+        }
+        if (isQuotaExceededError(error)) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
         }
         handleFirestoreError(error, OperationType.WRITE, targetPath);
       } finally {
         setSaving(false);
       }
     },
-    [user, allPermits, refreshAllPermits],
+    [user, allPermits, quotaError],
   );
 
   const deletePermitById = useCallback(
@@ -499,19 +530,36 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
       if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
         throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
       }
+      if (quotaError) {
+        throw new Error(quotaError);
+      }
       setSaving(true);
       const permitPath = `permits/${permitId}`;
       try {
-        await deleteDoc(doc(db, 'permits', permitId));
-        await refreshAllPermits();
+        await withWriteTimeout(deleteDoc(doc(db, 'permits', permitId)));
+        setAllPermits((prev) => prev.filter((item) => item.id !== permitId));
+        permitCacheRef.current.delete(permitId);
+        setQuotaError(null);
       } catch (error) {
+        if (error instanceof Error && error.message === WRITE_TIMEOUT_MESSAGE) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+          throw error;
+        }
+        if (isQuotaExceededError(error)) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+        }
         handleFirestoreError(error, OperationType.DELETE, permitPath);
       } finally {
         setSaving(false);
       }
     },
-    [user, refreshAllPermits],
+    [user, quotaError],
   );
+
+  const retryQuotaConnection = useCallback(async () => {
+    setQuotaError(null);
+    await refreshAllPermits();
+  }, [refreshAllPermits]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
@@ -570,8 +618,10 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         isAdmin,
         saving,
         authError,
+        quotaError,
         fetchPermitBySlug,
         refreshAllPermits,
+        retryQuotaConnection,
         addServiceProvider,
         deleteServiceProvider,
         createPermitWithPermitNumber,

@@ -38,6 +38,23 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+
+export const QUOTA_EXCEEDED_USER_MESSAGE =
+  'تم تجاوز الحد اليومي المجاني لعمليات قاعدة البيانات (Firestore). سيتم إعادة تعيين الحصة تلقائياً غداً عند منتصف الليل بتوقيت المحيط الهادئ، أو يمكنك ترقية خطة المشروع في Firebase Console.';
+
+export function isQuotaExceededError(error: unknown): boolean {
+  if (!error) return false;
+  const code = (error as { code?: string })?.code;
+  if (code === 'resource-exhausted') return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Quota exceeded')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -61,6 +78,9 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error:', JSON.stringify(errInfo));
+  if (isQuotaExceededError(error)) {
+    throw new Error(QUOTA_EXCEEDED_USER_MESSAGE);
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 

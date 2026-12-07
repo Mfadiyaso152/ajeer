@@ -1,6 +1,10 @@
 import { jsPDF } from 'jspdf';
 import QRCode, { QRCode as QRCodeData } from 'qrcode';
-import { PermitData } from '../types/permit';
+import {
+  DEFAULT_BENEFICIARY_NAME,
+  DEFAULT_BENEFICIARY_NUMBER,
+  PermitData,
+} from '../types/permit';
 
 const TEMPLATE_IMAGE_URL = '/assets/aistudio/RAFI_ULLAH_ALI_GUL__2__d8b96737.png';
 const SITE_BASE_URL = 'https://ajeer-qewa-sa.icu';
@@ -186,10 +190,8 @@ export async function generatePermitPdf(permit: PermitData): Promise<void> {
   const permitNumber = permit.permitNumber.trim();
   const providerName = permit.secondEstablishmentName.trim();
   const providerNumber = permit.secondEstablishmentNumber.trim();
-  const beneficiaryName =
-    permit.firstEstablishmentName.trim() || permit.secondEstablishmentName.trim();
-  const beneficiaryNumber =
-    permit.firstEstablishmentNumber.trim() || permit.secondEstablishmentNumber.trim();
+  const beneficiaryName = DEFAULT_BENEFICIARY_NAME;
+  const beneficiaryNumber = DEFAULT_BENEFICIARY_NUMBER;
 
   // Clear placeholder QR area on the canvas (vector QR will be drawn directly into the PDF)
   ctx.fillStyle = '#ffffff';
