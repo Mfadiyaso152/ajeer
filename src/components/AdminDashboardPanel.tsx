@@ -359,6 +359,30 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   }, [allPermits, editingId, mode, trimmedWorkerIdNumber]);
   const isDuplicateWorkerIdNumber = Boolean(duplicateWorkerIdMatch);
 
+  const trimmedServiceProviderName = draft.secondEstablishmentName.trim().replace(/\s+/g, ' ');
+  const matchingServiceProviderNumbers = useMemo(() => {
+    if (!trimmedServiceProviderName) return [];
+    const target = trimmedServiceProviderName.toLowerCase();
+    const seen = new Set<string>();
+    const matches: { establishmentNumber: string; permitNumber: string }[] = [];
+    for (const item of allPermits) {
+      if (mode !== 'create' && item.id === editingId) continue;
+      const existingName = item.data.secondEstablishmentName
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+      const existingNum = item.data.secondEstablishmentNumber.trim();
+      if (existingName === target && existingNum && !seen.has(existingNum.toLowerCase())) {
+        seen.add(existingNum.toLowerCase());
+        matches.push({
+          establishmentNumber: existingNum,
+          permitNumber: item.data.permitNumber,
+        });
+      }
+    }
+    return matches;
+  }, [allPermits, editingId, mode, trimmedServiceProviderName]);
+
   const validateRequiredFields = (data: PermitData): string | null => {
     const cleanPermitNumber = data.permitNumber.trim();
     if (!cleanPermitNumber) return 'يرجى إدخال رقم التصريح (حقل إجباري).';
@@ -1394,8 +1418,46 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                     maxLength={PERMIT_FIELD_LIMITS.secondEstablishmentName}
                     value={draft.secondEstablishmentName}
                     onChange={(e) => updateField('secondEstablishmentName', e.target.value)}
-                    className={inputClass}
+                    className={`${inputClass} ${
+                      matchingServiceProviderNumbers.length > 0
+                        ? 'border-amber-400 bg-amber-50/40 focus:border-amber-500'
+                        : ''
+                    }`}
                   />
+                  {matchingServiceProviderNumbers.length > 0 && (
+                    <div
+                      role="status"
+                      className="mt-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-900 space-y-1.5"
+                    >
+                      <div className="flex items-start gap-1.5 font-semibold">
+                        <AlertTriangle
+                          className="w-3.5 h-3.5 shrink-0 text-amber-600 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          تنبيه: اسم المنشأة مسجل مسبقاً في عقد سابق برقم المنشأة:
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pr-5">
+                        {matchingServiceProviderNumbers.map((match) => (
+                          <button
+                            key={match.establishmentNumber}
+                            type="button"
+                            onClick={() =>
+                              updateField('secondEstablishmentNumber', match.establishmentNumber)
+                            }
+                            title="اضغط لتعبئة رقم المنشأة تلقائياً"
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 font-semibold transition-colors cursor-pointer"
+                          >
+                            <span dir="ltr" className="font-mono font-bold tabular-nums">
+                              {match.establishmentNumber}
+                            </span>
+                            <span className="text-[10px] text-amber-700">(تعبئة الرقم)</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1.5">
