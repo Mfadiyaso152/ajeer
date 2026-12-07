@@ -7,8 +7,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  query,
   serverTimestamp,
   setDoc,
+  where,
 } from 'firebase/firestore';
 import { DEFAULT_PERMIT_DATA } from '../data/defaultPermit';
 import {
@@ -352,6 +354,20 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         );
       }
 
+      const cleanWorkerId = nextData.workerIdNumber.trim();
+      if (!cleanWorkerId) {
+        throw new Error('يرجى إدخال رقم الهوية / الإقامة.');
+      }
+
+      const duplicateWorkerInList = allPermits.find(
+        (item) => item.data.workerIdNumber.trim().toLowerCase() === cleanWorkerId.toLowerCase(),
+      );
+      if (duplicateWorkerInList) {
+        throw new Error(
+          `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في العقد "${duplicateWorkerInList.data.permitNumber}" باسم "${duplicateWorkerInList.data.workerName}"! لا يمكن إكمال الإضافة برقم إقامة مكرر.`,
+        );
+      }
+
       setSaving(true);
       try {
         const permitPath = `permits/${slug}`;
@@ -359,6 +375,15 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         if (existingSnap.exists()) {
           throw new Error(
             `تنبيه: رقم التصريح "${slug}" مسجل مسبقاً! يرجى إدخال رقم تصريح جديد غير مكرر.`,
+          );
+        }
+
+        const workerIdSnap = await getDocs(
+          query(collection(db, 'permits'), where('workerIdNumber', '==', cleanWorkerId)),
+        );
+        if (!workerIdSnap.empty) {
+          throw new Error(
+            `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في عقد آخر! لا يمكن إكمال الإضافة برقم إقامة مكرر.`,
           );
         }
 
@@ -406,9 +431,35 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         }
       }
 
+      const cleanWorkerId = nextData.workerIdNumber.trim();
+      if (!cleanWorkerId) {
+        throw new Error('يرجى إدخال رقم الهوية / الإقامة.');
+      }
+
+      const duplicateWorkerInList = allPermits.find(
+        (item) =>
+          item.id !== permitId &&
+          item.data.workerIdNumber.trim().toLowerCase() === cleanWorkerId.toLowerCase(),
+      );
+      if (duplicateWorkerInList) {
+        throw new Error(
+          `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في العقد "${duplicateWorkerInList.data.permitNumber}" باسم "${duplicateWorkerInList.data.workerName}"! لا يمكن إكمال الحفظ برقم إقامة مكرر.`,
+        );
+      }
+
       setSaving(true);
       const targetPath = `permits/${nextSlug}`;
       try {
+        const workerIdSnap = await getDocs(
+          query(collection(db, 'permits'), where('workerIdNumber', '==', cleanWorkerId)),
+        );
+        const conflictingDoc = workerIdSnap.docs.find((d) => d.id !== permitId);
+        if (conflictingDoc) {
+          throw new Error(
+            `تنبيه: رقم الإقامة / الهوية "${cleanWorkerId}" مسجل مسبقاً في عقد آخر! لا يمكن إكمال الحفظ برقم إقامة مكرر.`,
+          );
+        }
+
         const sanitized = sanitizePermitPayload({ ...nextData, permitNumber: nextSlug });
         if (nextSlug !== permitId) {
           const existingSnap = await getDoc(doc(db, 'permits', nextSlug));

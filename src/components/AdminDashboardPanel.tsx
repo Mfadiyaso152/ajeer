@@ -38,7 +38,7 @@ interface AdminDashboardPanelProps {
 
 const EMPTY_NEW_PERMIT: PermitData = {
   permitNumber: '',
-  permitType: '',
+  permitType: 'عقد أجير',
   startDate: '',
   endDate: '',
   verificationStatus: 'ساري / فعال',
@@ -347,6 +347,18 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
           item.data.permitNumber.trim().toLowerCase() === trimmedPermitNumber.toLowerCase()),
     );
 
+  const trimmedWorkerIdNumber = draft.workerIdNumber.trim();
+  const duplicateWorkerIdMatch = useMemo(() => {
+    if (!trimmedWorkerIdNumber) return undefined;
+    const target = trimmedWorkerIdNumber.toLowerCase();
+    return allPermits.find(
+      (item) =>
+        (mode === 'create' || item.id !== editingId) &&
+        item.data.workerIdNumber.trim().toLowerCase() === target,
+    );
+  }, [allPermits, editingId, mode, trimmedWorkerIdNumber]);
+  const isDuplicateWorkerIdNumber = Boolean(duplicateWorkerIdMatch);
+
   const validateRequiredFields = (data: PermitData): string | null => {
     const cleanPermitNumber = data.permitNumber.trim();
     if (!cleanPermitNumber) return 'يرجى إدخال رقم التصريح (حقل إجباري).';
@@ -366,7 +378,16 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     if (!data.startDate.trim()) return 'يرجى إدخال تاريخ بداية التصريح.';
     if (!data.endDate.trim()) return 'يرجى إدخال تاريخ نهاية التصريح.';
     if (!data.workerName.trim()) return 'يرجى إدخال اسم العامل.';
-    if (!data.workerIdNumber.trim()) return 'يرجى إدخال رقم الهوية / الإقامة.';
+    const cleanWorkerId = data.workerIdNumber.trim();
+    if (!cleanWorkerId) return 'يرجى إدخال رقم الهوية / الإقامة.';
+    const duplicateWorkerId = allPermits.find(
+      (item) =>
+        (mode === 'create' || item.id !== editingId) &&
+        item.data.workerIdNumber.trim().toLowerCase() === cleanWorkerId.toLowerCase(),
+    );
+    if (duplicateWorkerId) {
+      return `تنبيه: رقم الهوية / الإقامة "${cleanWorkerId}" مسجل مسبقاً في العقد "${duplicateWorkerId.data.permitNumber}" باسم "${duplicateWorkerId.data.workerName}"! لا يمكن إكمال العملية برقم إقامة مكرر.`;
+    }
     if (!data.nationality.trim()) return 'يرجى إدخال الجنسية.';
     if (!data.occupation.trim()) return 'يرجى إدخال المهنة.';
     if (!data.birthDate.trim()) return 'يرجى إدخال تاريخ الميلاد.';
@@ -554,6 +575,13 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
   const handleDownloadPdf = async (permit: PermitData, sourceKey: string) => {
     setFeedback(null);
+    if (sourceKey === 'draft' && isDuplicateWorkerIdNumber && duplicateWorkerIdMatch) {
+      setFeedback({
+        type: 'error',
+        text: `تنبيه: رقم الهوية / الإقامة "${trimmedWorkerIdNumber}" مسجل مسبقاً في العقد "${duplicateWorkerIdMatch.data.permitNumber}" باسم "${duplicateWorkerIdMatch.data.workerName}"! لا يمكن إكمال العملية برقم إقامة مكرر.`,
+      });
+      return;
+    }
     if (!permit.workerName.trim()) {
       setFeedback({
         type: 'error',
@@ -1268,8 +1296,27 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                     maxLength={PERMIT_FIELD_LIMITS.workerIdNumber}
                     value={draft.workerIdNumber}
                     onChange={(e) => updateField('workerIdNumber', e.target.value)}
-                    className={`${inputClass} tabular-nums`}
+                    className={`${inputClass} tabular-nums ${
+                      isDuplicateWorkerIdNumber
+                        ? 'border-red-500 bg-red-50/40 focus:border-red-600'
+                        : ''
+                    }`}
                   />
+                  {isDuplicateWorkerIdNumber && duplicateWorkerIdMatch && (
+                    <div
+                      role="alert"
+                      className="mt-1.5 flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        تنبيه: رقم الإقامة «{trimmedWorkerIdNumber}» مسجل مسبقاً في العقد{' '}
+                        <span dir="ltr" className="font-mono font-bold">
+                          {duplicateWorkerIdMatch.data.permitNumber}
+                        </span>{' '}
+                        ({duplicateWorkerIdMatch.data.workerName})، لا يمكن إكمال العملية.
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="nationality" className={labelClass}>
@@ -1581,8 +1628,13 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="submit"
-                disabled={saving || generatingPdfKey !== null}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1e7a43] hover:bg-[#166034] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                disabled={
+                  saving ||
+                  generatingPdfKey !== null ||
+                  isDuplicatePermitNumber ||
+                  isDuplicateWorkerIdNumber
+                }
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1e7a43] hover:bg-[#166034] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer"
               >
                 {mode === 'create' ? (
                   <>
@@ -1603,9 +1655,13 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
               <button
                 type="button"
-                disabled={generatingPdfKey !== null}
+                disabled={
+                  generatingPdfKey !== null ||
+                  isDuplicatePermitNumber ||
+                  isDuplicateWorkerIdNumber
+                }
                 onClick={() => void handleDownloadPdf(draft, 'draft')}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#0B2240] hover:bg-[#13325c] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#0B2240] hover:bg-[#13325c] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer"
               >
                 <FileDown className="w-4 h-4" aria-hidden="true" />
                 <span>{generatingPdfKey === 'draft' ? 'جاري تجهيز PDF...' : 'تحميل PDF'}</span>

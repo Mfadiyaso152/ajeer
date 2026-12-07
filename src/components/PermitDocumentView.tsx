@@ -141,14 +141,24 @@ export const PermitDocumentView: React.FC<PermitDocumentViewProps> = ({ permit, 
           <DataRow label="تاريخ الميلاد" value={permit.birthDate} ltrValue />
         </SectionCard>
 
-        {/* Card 3: Single Establishment Details (Second Establishment) */}
-        <SectionCard title="بيانات المنشأة">
+        {/* Card 3: Service Provider Details */}
+        <SectionCard title="بيانات مقدم الخدمة">
           <DataRow
             label="رقم المنشأة"
             value={permit.secondEstablishmentNumber}
             ltrValue
           />
           <DataRow label="اسم المنشأة" value={permit.secondEstablishmentName} />
+        </SectionCard>
+
+        {/* Card 4: Service Beneficiary Details */}
+        <SectionCard title="بيانات المنشأة المستفيدة من الخدمة">
+          <DataRow
+            label="رقم المنشأة"
+            value={permit.firstEstablishmentNumber}
+            ltrValue
+          />
+          <DataRow label="اسم المنشأة" value={permit.firstEstablishmentName} />
         </SectionCard>
       </div>
     </div>
