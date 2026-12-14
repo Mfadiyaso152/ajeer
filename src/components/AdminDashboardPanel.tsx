@@ -6,10 +6,13 @@ import {
   Copy,
   ExternalLink,
   FileDown,
+  FileText,
+  Image as ImageIcon,
   List,
   Lock,
   LogIn,
   LogOut,
+  Paperclip,
   Pencil,
   PlusCircle,
   Save,
@@ -22,6 +25,10 @@ import {
 } from 'lucide-react';
 import { useFirebasePermit } from '../context/FirebasePermitContext';
 import { DEFAULT_PERMIT_DATA } from '../data/defaultPermit';
+import {
+  IMPORTED_CONTRACTS_BATCH,
+  isPermitMatchingImportedBatch,
+} from '../data/importedContractsBatch';
 import { BOOTSTRAPPED_ADMIN_EMAIL, FIRESTORE_UPGRADE_URL } from '../lib/firebase';
 import {
   DEFAULT_BENEFICIARY_NAME,
@@ -32,7 +39,7 @@ import {
   isValidPermitSlug,
   isWatermasterEstablishmentName,
 } from '../types/permit';
-import { generatePermitPdf } from '../utils/permitPdf';
+import { generatePermitPdf, isSupportedAttachmentFile } from '../utils/permitPdf';
 import { PermitDocumentView } from './PermitDocumentView';
 
 interface AdminDashboardPanelProps {
@@ -118,6 +125,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     createPermitWithPermitNumber,
     updatePermitById,
     deletePermitById,
+    syncImportedBatch,
     signInWithGoogle,
     signOutUser,
   } = useFirebasePermit();
@@ -129,6 +137,11 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [generatingPdfKey, setGeneratingPdfKey] = useState<string | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const [batchPdfProgress, setBatchPdfProgress] = useState<{ current: number; total: number } | null>(
+    null,
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -174,6 +187,16 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
     return list;
   }, [allPermits, searchQuery, sortBy]);
+
+  const pendingImportedCount = useMemo(() => {
+    const byId = new Map<string, PermitData>();
+    for (const item of allPermits) {
+      byId.set(item.id, item.data);
+    }
+    return IMPORTED_CONTRACTS_BATCH.filter(
+      (contract) => !isPermitMatchingImportedBatch(byId.get(contract.permitNumber), contract),
+    ).length;
+  }, [allPermits]);
 
   const sortLabel =
     sortBy === 'newest'
@@ -228,6 +251,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
     });
     setCreatedSlug(null);
+    setAttachedFiles([]);
     setFeedback(null);
     setMode('create');
   };
@@ -243,6 +267,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       platformSubtitle: 'تم التحقق من التصريح بنجاح.',
     });
     setCreatedSlug(null);
+    setAttachedFiles([]);
     setFeedback(null);
     setMode('edit');
   };
@@ -365,10 +390,13 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
         setEditingId(slug);
         setGeneratingPdfKey('submit');
         try {
-          await generatePermitPdf({ ...payload, permitNumber: slug });
+          await generatePermitPdf({ ...payload, permitNumber: slug }, attachedFiles);
           setFeedback({
             type: 'success',
-            text: 'تم حفظ التصريح، إنشاء الرابط، وتحميل ملف PDF بنجاح.',
+            text:
+              attachedFiles.length > 0
+                ? 'تم حفظ التصريح، إنشاء الرابط، ودمج المرفق في ملف PDF واحد بنجاح.'
+                : 'تم حفظ التصريح، إنشاء الرابط، وتحميل ملف PDF بنجاح.',
           });
         } catch (pdfErr) {
           setFeedback({
@@ -436,7 +464,46 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     return `1-1${digits}`;
   };
 
-  const handleDownloadPdf = async (permit: PermitData, sourceKey: string) => {
+  const handleSelectAttachments = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const valid: File[] = [];
+    const invalidNames: string[] = [];
+    for (const file of files) {
+      if (isSupportedAttachmentFile(file)) {
+        valid.push(file);
+      } else {
+        invalidNames.push(file.name);
+      }
+    }
+
+    if (invalidNames.length > 0) {
+      setFeedback({
+        type: 'error',
+        text: `بعض الملفات غير مدعومة (${invalidNames.join('، ')}). الصيغ المدعومة هي PDF أو الصور فقط.`,
+      });
+    } else if (feedback?.type === 'error') {
+      setFeedback(null);
+    }
+
+    if (valid.length > 0) {
+      setAttachedFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleDownloadPdf = async (
+    permit: PermitData,
+    sourceKey: string,
+    extraAttachments: File[] = [],
+  ) => {
     setFeedback(null);
     if (sourceKey === 'draft' && isDuplicateWorkerIdNumber && duplicateWorkerIdMatch) {
       setFeedback({
@@ -464,13 +531,67 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     }
     setGeneratingPdfKey(sourceKey);
     try {
-      await generatePermitPdf(permit);
+      await generatePermitPdf(permit, extraAttachments);
     } catch (err) {
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'تعذّر إنشاء ملف PDF.',
       });
     } finally {
+      setGeneratingPdfKey(null);
+    }
+  };
+
+  const handleSyncImportedBatch = async () => {
+    setFeedback(null);
+    try {
+      const result = await syncImportedBatch(IMPORTED_CONTRACTS_BATCH);
+      setFeedback({
+        type: 'success',
+        text:
+          result.savedCount > 0
+            ? `تم حفظ ${result.savedCount} عقد جديد في النظام بنجاح بنهاية 2027/5/16.`
+            : 'جميع العقود المرفقة (13 عقداً) محفوظة ومطابقة بالفعل في النظام.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذّر حفظ العقود المرفقة.',
+      });
+    }
+  };
+
+  const handleDownloadAllPermitsPdfs = async () => {
+    setFeedback(null);
+    if (allPermits.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'لا توجد عقود لتحميلها حالياً.',
+      });
+      return;
+    }
+    const targets = allPermits.map((item) => item.data);
+    setBatchPdfProgress({ current: 0, total: targets.length });
+    setGeneratingPdfKey('batch-pdf');
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        setBatchPdfProgress({ current: i + 1, total: targets.length });
+        await generatePermitPdf(targets[i]);
+        if (i < targets.length - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 350));
+        }
+      }
+      setFeedback({
+        type: 'success',
+        text: `تم تحميل جميع العقود (${targets.length} عقود) بصيغة PDF بنجاح.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذّر تحميل جميع العقود.',
+      });
+    } finally {
+      setBatchPdfProgress(null);
       setGeneratingPdfKey(null);
     }
   };
@@ -646,6 +767,35 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
           <PlusCircle className="w-4 h-4" aria-hidden="true" />
           <span>إضافة تصريح جديد</span>
         </button>
+
+        {pendingImportedCount > 0 && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSyncImportedBatch()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B2240] hover:bg-[#13325c] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <span>
+              {saving
+                ? 'جاري حفظ العقود...'
+                : `حفظ العقود المرفقة (${pendingImportedCount})`}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={generatingPdfKey !== null || allPermits.length === 0}
+          onClick={() => void handleDownloadAllPermitsPdfs()}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0B2240] bg-white hover:bg-slate-50 disabled:opacity-60 text-[#0B2240] text-sm font-semibold transition-colors cursor-pointer"
+        >
+          <FileDown className="w-4 h-4" aria-hidden="true" />
+          <span>
+            {batchPdfProgress
+              ? `جاري التحميل (${batchPdfProgress.current}/${batchPdfProgress.total})...`
+              : `تحميل جميع العقود (${allPermits.length})`}
+          </span>
+        </button>
       </div>
 
       {feedback && (
@@ -715,7 +865,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
               disabled={generatingPdfKey !== null}
               onClick={() => {
                 const target = allPermits.find((p) => p.id === createdSlug)?.data ?? draft;
-                void handleDownloadPdf(target, `banner-${createdSlug}`);
+                void handleDownloadPdf(target, `banner-${createdSlug}`, attachedFiles);
               }}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-[#0B2240] bg-white hover:bg-slate-50 disabled:opacity-60 text-[#0B2240] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
             >
@@ -843,7 +993,9 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {filteredPermits.map((item) => {
                     const fullUrl = getFullPermitUrl(item.id);
-                    const isPrimary = item.id === DEFAULT_PERMIT_DATA.permitNumber;
+                    const isPrimary =
+                      item.id === DEFAULT_PERMIT_DATA.permitNumber &&
+                      item.data.workerName === DEFAULT_PERMIT_DATA.workerName;
                     const addedDateLabel =
                       item.updatedAtMs > 0
                         ? new Date(item.updatedAtMs).toLocaleString('ar-SA', {
@@ -1418,6 +1570,101 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
               </div>
             </div>
 
+            {/* Optional Extra Attachment (File or Image) Merged into Final PDF */}
+            <div className="border border-gray-200 rounded-xl bg-white overflow-hidden">
+              <div className="bg-[#f4f5f7] px-4 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-gray-950">
+                  إرفاق ملف أو صورة مع العقد في PDF واحد (اختياري)
+                </h4>
+                {attachedFiles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAttachedFiles([])}
+                    className="text-xs font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+                  >
+                    مسح المرفقات ({attachedFiles.length})
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 space-y-3">
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  accept="application/pdf,image/*,.pdf,.png,.jpg,.jpeg,.webp"
+                  multiple
+                  onChange={handleSelectAttachments}
+                  className="hidden"
+                />
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-dashed border-gray-300 bg-gray-50/70 p-3.5">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-gray-900">
+                      دمج ملف PDF أو صورة مع العقد النهائي
+                    </div>
+                    <p className="text-[11px] text-gray-600 leading-relaxed">
+                      اختياري: أضف ملف PDF أو صورة ليتم دمجها مباشرة مع شهادة العقد في ملف PDF واحد عند الحفظ أو التحميل.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => attachmentInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0B2240] bg-white hover:bg-slate-50 text-[#0B2240] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{attachedFiles.length > 0 ? 'إضافة ملف / صورة أخرى' : 'اختيار ملف أو صورة'}</span>
+                  </button>
+                </div>
+
+                {attachedFiles.length > 0 && (
+                  <ul className="space-y-2">
+                    {attachedFiles.map((file, index) => {
+                      const isPdf =
+                        file.type.toLowerCase() === 'application/pdf' ||
+                        /\.pdf$/i.test(file.name);
+                      return (
+                        <li
+                          key={`${file.name}-${file.size}-${index}`}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isPdf ? (
+                              <FileText className="w-4 h-4 text-red-600 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ImageIcon
+                                className="w-4 h-4 text-blue-600 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="font-semibold text-gray-900 truncate" dir="auto">
+                              {file.name}
+                            </span>
+                            <span
+                              dir="ltr"
+                              className="text-[11px] text-gray-500 shrink-0 tabular-nums"
+                            >
+                              ({formatFileSize(file.size)})
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedFiles((prev) => prev.filter((_, idx) => idx !== index))
+                            }
+                            aria-label={`إزالة ${file.name}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-red-600 hover:bg-red-100/70 font-semibold shrink-0 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>إزالة</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </div>
+
             {/* Submit Actions */}
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -1437,7 +1684,9 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                     <span>
                       {saving || generatingPdfKey === 'submit'
                         ? 'جاري الحفظ وتحميل PDF...'
-                        : 'إضافة التصريح وتحميل PDF'}
+                        : attachedFiles.length > 0
+                          ? 'إضافة التصريح ودمج المرفق (PDF)'
+                          : 'إضافة التصريح وتحميل PDF'}
                     </span>
                   </>
                 ) : (
@@ -1456,11 +1705,17 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                   isDuplicateWorkerIdNumber ||
                   isMatchingProviderAndBeneficiary
                 }
-                onClick={() => void handleDownloadPdf(draft, 'draft')}
+                onClick={() => void handleDownloadPdf(draft, 'draft', attachedFiles)}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#0B2240] hover:bg-[#13325c] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer"
               >
                 <FileDown className="w-4 h-4" aria-hidden="true" />
-                <span>{generatingPdfKey === 'draft' ? 'جاري تجهيز PDF...' : 'تحميل PDF'}</span>
+                <span>
+                  {generatingPdfKey === 'draft'
+                    ? 'جاري تجهيز PDF...'
+                    : attachedFiles.length > 0
+                      ? 'تحميل PDF المدمج'
+                      : 'تحميل PDF'}
+                </span>
               </button>
 
               <button

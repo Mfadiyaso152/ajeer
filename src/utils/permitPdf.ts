@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { PDFDocument } from 'pdf-lib';
 import QRCode, { QRCode as QRCodeData } from 'qrcode';
 import {
   DEFAULT_BENEFICIARY_NAME,
@@ -172,7 +173,141 @@ export function buildPermitPdfFileName(permit: PermitData): string {
   return `${sanitized || 'تصريح_أجير'}.pdf`;
 }
 
-export async function generatePermitPdf(permit: PermitData): Promise<void> {
+const IMAGE_EXTENSION_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
+const PDF_EXTENSION_REGEX = /\.pdf$/i;
+
+export function isSupportedAttachmentFile(file: File): boolean {
+  const mime = file.type.toLowerCase();
+  if (mime === 'application/pdf' || PDF_EXTENSION_REGEX.test(file.name)) {
+    return true;
+  }
+  if (mime.startsWith('image/') || IMAGE_EXTENSION_REGEX.test(file.name)) {
+    return true;
+  }
+  return false;
+}
+
+async function fileToPngBytes(file: File): Promise<Uint8Array> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error(`تعذّر قراءة الصورة "${file.name}".`));
+      element.src = objectUrl;
+    });
+
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) {
+      throw new Error(`الصورة "${file.name}" غير صالحة أو فارغة.`);
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('تعذّر معالجة الصورة المرفقة في المتصفح.');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((out) => {
+        if (out) resolve(out);
+        else reject(new Error(`تعذّر تحويل الصورة "${file.name}" للدمج.`));
+      }, 'image/png');
+    });
+
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function downloadPdfBytes(bytes: Uint8Array, fileName: string): void {
+  const copy = new Uint8Array(bytes);
+  const blob = new Blob([copy], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function mergeAttachmentsWithPermitPdf(
+  basePdfBytes: Uint8Array,
+  attachments: File[],
+): Promise<Uint8Array> {
+  const mergedDoc = await PDFDocument.load(basePdfBytes);
+  const A4_WIDTH = 595.28;
+  const A4_HEIGHT = 841.89;
+  const PAGE_MARGIN = 24;
+
+  for (const file of attachments) {
+    const isPdf =
+      file.type.toLowerCase() === 'application/pdf' || PDF_EXTENSION_REGEX.test(file.name);
+    if (isPdf) {
+      const attachmentBytes = new Uint8Array(await file.arrayBuffer());
+      let attachmentDoc: PDFDocument;
+      try {
+        attachmentDoc = await PDFDocument.load(attachmentBytes, { ignoreEncryption: true });
+      } catch {
+        throw new Error(`تعذّر دمج ملف PDF "${file.name}". تأكد من أن الملف سليم وغير محمي بكلمة مرور.`);
+      }
+      const pageIndices = attachmentDoc.getPageIndices();
+      if (pageIndices.length === 0) {
+        throw new Error(`ملف PDF "${file.name}" لا يحتوي على أي صفحات.`);
+      }
+      const copiedPages = await mergedDoc.copyPages(attachmentDoc, pageIndices);
+      for (const page of copiedPages) {
+        mergedDoc.addPage(page);
+      }
+      continue;
+    }
+
+    const isImage =
+      file.type.toLowerCase().startsWith('image/') || IMAGE_EXTENSION_REGEX.test(file.name);
+    if (isImage) {
+      const pngBytes = await fileToPngBytes(file);
+      const embeddedImage = await mergedDoc.embedPng(pngBytes);
+      const page = mergedDoc.addPage([A4_WIDTH, A4_HEIGHT]);
+
+      const maxDrawWidth = A4_WIDTH - PAGE_MARGIN * 2;
+      const maxDrawHeight = A4_HEIGHT - PAGE_MARGIN * 2;
+      const scale = Math.min(
+        maxDrawWidth / embeddedImage.width,
+        maxDrawHeight / embeddedImage.height,
+      );
+      const drawWidth = embeddedImage.width * scale;
+      const drawHeight = embeddedImage.height * scale;
+      const x = (A4_WIDTH - drawWidth) / 2;
+      const y = (A4_HEIGHT - drawHeight) / 2;
+
+      page.drawImage(embeddedImage, {
+        x,
+        y,
+        width: drawWidth,
+        height: drawHeight,
+      });
+      continue;
+    }
+
+    throw new Error(`صيغة الملف "${file.name}" غير مدعومة. يرجى إرفاق ملف PDF أو صورة فقط.`);
+  }
+
+  return mergedDoc.save();
+}
+
+export async function generatePermitPdf(
+  permit: PermitData,
+  extraAttachments: File[] = [],
+): Promise<void> {
   await ensureTajawalFontLoaded();
   const templateImg = await loadImage(TEMPLATE_IMAGE_URL);
 
@@ -365,5 +500,13 @@ export async function generatePermitPdf(permit: PermitData): Promise<void> {
     }
   }
 
-  pdf.save(buildPermitPdfFileName(permit));
+  const fileName = buildPermitPdfFileName(permit);
+  if (extraAttachments.length === 0) {
+    pdf.save(fileName);
+    return;
+  }
+
+  const basePdfBytes = new Uint8Array(pdf.output('arraybuffer'));
+  const mergedBytes = await mergeAttachmentsWithPermitPdf(basePdfBytes, extraAttachments);
+  downloadPdfBytes(mergedBytes, fileName);
 }

@@ -12,8 +12,14 @@ import {
   serverTimestamp,
   setDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { DEFAULT_PERMIT_DATA } from '../data/defaultPermit';
+import {
+  IMPORTED_BATCH_SYNC_STORAGE_KEY,
+  IMPORTED_CONTRACTS_BATCH,
+  isPermitMatchingImportedBatch,
+} from '../data/importedContractsBatch';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   OperationType,
@@ -67,6 +73,9 @@ interface FirebasePermitContextValue {
   createPermitWithPermitNumber: (nextData: PermitData) => Promise<string>;
   updatePermitById: (permitId: string, nextData: PermitData) => Promise<string>;
   deletePermitById: (permitId: string) => Promise<void>;
+  syncImportedBatch: (
+    contracts?: PermitData[],
+  ) => Promise<{ savedCount: number; alreadySyncedCount: number }>;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   submitSupportInquiry: (serviceTopic: string, message: string) => Promise<boolean>;
@@ -156,6 +165,8 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
   const [authError, setAuthError] = useState<string | null>(null);
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const hasFetchedAdminDataRef = useRef<boolean>(false);
+  const hasCompletedInitialFetchRef = useRef<boolean>(false);
+  const hasAutoSyncedBatchRef = useRef<boolean>(false);
   const permitCacheRef = useRef<Map<string, PermitData>>(new Map());
 
   useEffect(() => {
@@ -179,6 +190,8 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         setAllPermits([]);
         setQuotaError(null);
         hasFetchedAdminDataRef.current = false;
+        hasCompletedInitialFetchRef.current = false;
+        hasAutoSyncedBatchRef.current = false;
       }
     });
 
@@ -208,6 +221,7 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
       if (items.length > 0) {
         setPermit(items[0].data);
       }
+      hasCompletedInitialFetchRef.current = true;
       setQuotaError(null);
     } catch (error) {
       if (isQuotaExceededError(error)) {
@@ -556,6 +570,131 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
     [user, quotaError],
   );
 
+  const syncImportedBatch = useCallback(
+    async (
+      contracts: PermitData[] = IMPORTED_CONTRACTS_BATCH,
+    ): Promise<{ savedCount: number; alreadySyncedCount: number }> => {
+      if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+        throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
+      }
+      if (quotaError) {
+        throw new Error(quotaError);
+      }
+
+      const existingMap = new Map<string, PermitData>();
+      for (const item of allPermits) {
+        existingMap.set(item.id, item.data);
+      }
+
+      const toWrite: PermitData[] = [];
+      for (const contract of contracts) {
+        const slug = contract.permitNumber.trim();
+        if (!isValidPermitSlug(slug)) continue;
+        const sanitized = sanitizePermitPayload({
+          ...contract,
+          permitNumber: slug,
+          firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
+          firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+        });
+        if (!isPermitMatchingImportedBatch(existingMap.get(slug), sanitized)) {
+          toWrite.push(sanitized);
+        }
+      }
+
+      if (toWrite.length === 0) {
+        try {
+          window.localStorage.setItem(IMPORTED_BATCH_SYNC_STORAGE_KEY, '1');
+        } catch {
+          // Ignore storage access errors
+        }
+        return { savedCount: 0, alreadySyncedCount: contracts.length };
+      }
+
+      setSaving(true);
+      try {
+        const batch = writeBatch(db);
+        for (const item of toWrite) {
+          batch.set(doc(db, 'permits', item.permitNumber), {
+            ...item,
+            updatedAt: serverTimestamp(),
+            updatedBy: user.uid,
+          });
+        }
+        await withWriteTimeout(batch.commit());
+
+        const nowMs = Date.now();
+        const writtenIds = new Set(toWrite.map((item) => item.permitNumber));
+        const newItems: PermitListItem[] = toWrite.map((item, idx) => ({
+          id: item.permitNumber,
+          data: item,
+          updatedAtMs: nowMs + (toWrite.length - idx),
+        }));
+
+        for (const item of toWrite) {
+          permitCacheRef.current.set(item.permitNumber, item);
+        }
+        setAllPermits((prev) => [
+          ...newItems,
+          ...prev.filter((existing) => !writtenIds.has(existing.id)),
+        ]);
+        setQuotaError(null);
+        try {
+          window.localStorage.setItem(IMPORTED_BATCH_SYNC_STORAGE_KEY, '1');
+        } catch {
+          // Ignore storage access errors
+        }
+        return {
+          savedCount: toWrite.length,
+          alreadySyncedCount: contracts.length - toWrite.length,
+        };
+      } catch (error) {
+        if (error instanceof Error && error.message === WRITE_TIMEOUT_MESSAGE) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+          throw error;
+        }
+        if (isQuotaExceededError(error)) {
+          setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+        }
+        handleFirestoreError(error, OperationType.WRITE, 'permits/batch');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [allPermits, quotaError, user],
+  );
+
+  useEffect(() => {
+    if (
+      !isAdmin ||
+      !user ||
+      loadingPermitsList ||
+      !hasCompletedInitialFetchRef.current ||
+      hasAutoSyncedBatchRef.current ||
+      quotaError
+    ) {
+      return;
+    }
+
+    let alreadyMarkedSynced = false;
+    try {
+      alreadyMarkedSynced =
+        window.localStorage.getItem(IMPORTED_BATCH_SYNC_STORAGE_KEY) === '1';
+    } catch {
+      alreadyMarkedSynced = false;
+    }
+    if (alreadyMarkedSynced) {
+      hasAutoSyncedBatchRef.current = true;
+      return;
+    }
+
+    hasAutoSyncedBatchRef.current = true;
+    void syncImportedBatch(IMPORTED_CONTRACTS_BATCH).catch((err) => {
+      if (isQuotaExceededError(err)) {
+        setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+      }
+    });
+  }, [isAdmin, user, loadingPermitsList, quotaError, syncImportedBatch]);
+
   const retryQuotaConnection = useCallback(async () => {
     setQuotaError(null);
     await refreshAllPermits();
@@ -627,6 +766,7 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         createPermitWithPermitNumber,
         updatePermitById,
         deletePermitById,
+        syncImportedBatch,
         signInWithGoogle,
         signOutUser,
         submitSupportInquiry,
