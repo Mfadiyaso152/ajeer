@@ -35,6 +35,7 @@ import {
   DEFAULT_BENEFICIARY_NAME,
   DEFAULT_BENEFICIARY_NUMBER,
   PermitData,
+  SAVED_BENEFICIARY_ESTABLISHMENTS,
   areEstablishmentNamesEqual,
   isValidPermitSlug,
   sanitizePermitPayload,
@@ -122,14 +123,14 @@ function mapDocToPermitData(data: Record<string, unknown>): PermitData {
 
 export const DEFAULT_WATERMASTER_PROVIDER_ID = '__default_watermaster__';
 
-const WATERMASTER_ONLY_PROVIDERS: ServiceProviderItem[] = [
-  {
-    id: DEFAULT_WATERMASTER_PROVIDER_ID,
-    name: DEFAULT_BENEFICIARY_NAME,
-    establishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+const WATERMASTER_ONLY_PROVIDERS: ServiceProviderItem[] = SAVED_BENEFICIARY_ESTABLISHMENTS.map(
+  (item, idx) => ({
+    id: idx === 0 ? DEFAULT_WATERMASTER_PROVIDER_ID : `__saved_${item.id}__`,
+    name: item.name,
+    establishmentNumber: item.establishmentNumber,
     createdAtMs: 0,
-  },
-];
+  }),
+);
 
 const WRITE_TIMEOUT_MS = 7500;
 const WRITE_TIMEOUT_MESSAGE =

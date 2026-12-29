@@ -35,9 +35,10 @@ import {
   PERMIT_DATE_PATTERN,
   PERMIT_FIELD_LIMITS,
   PermitData,
+  SAVED_BENEFICIARY_ESTABLISHMENTS,
   areEstablishmentNamesEqual,
   isValidPermitSlug,
-  isWatermasterEstablishmentName,
+  normalizeEstablishmentName,
 } from '../types/permit';
 import { generatePermitPdf, isSupportedAttachmentFile } from '../utils/permitPdf';
 import { PermitDocumentView } from './PermitDocumentView';
@@ -126,7 +127,6 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     updatePermitById,
     deletePermitById,
     syncImportedBatch,
-    applyWatermasterToAllPermits,
     signInWithGoogle,
     signOutUser,
   } = useFirebasePermit();
@@ -134,7 +134,9 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   const [mode, setMode] = useState<'list' | 'create' | 'edit'>('list');
   const [editingId, setEditingId] = useState<string>(DEFAULT_PERMIT_DATA.permitNumber);
   const [draft, setDraft] = useState<PermitData>(DEFAULT_PERMIT_DATA);
-  const [beneficiaryMode, setBeneficiaryMode] = useState<'watermaster' | 'custom'>('watermaster');
+  const [beneficiarySelection, setBeneficiarySelection] = useState<string>(
+    SAVED_BENEFICIARY_ESTABLISHMENTS[0].id,
+  );
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -165,6 +167,9 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
   const beneficiaryOptions = useMemo(() => {
     const counts = new Map<string, number>();
+    for (const saved of SAVED_BENEFICIARY_ESTABLISHMENTS) {
+      counts.set(saved.name, 0);
+    }
     for (const item of allPermits) {
       const name = item.data.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
       counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -215,16 +220,6 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       (contract) => !existingIds.has(contract.permitNumber),
     ).length;
   }, [allPermits]);
-
-  const nonWatermasterCount = useMemo(
-    () =>
-      allPermits.filter(
-        (item) =>
-          item.data.firstEstablishmentName.trim() !== DEFAULT_BENEFICIARY_NAME ||
-          item.data.firstEstablishmentNumber.trim() !== DEFAULT_BENEFICIARY_NUMBER,
-      ).length,
-    [allPermits],
-  );
 
   const sortLabel =
     sortBy === 'newest'
@@ -278,7 +273,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
       firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
     });
-    setBeneficiaryMode('watermaster');
+    setBeneficiarySelection(SAVED_BENEFICIARY_ESTABLISHMENTS[0].id);
     setCreatedSlug(null);
     setAttachedFiles([]);
     setFeedback(null);
@@ -289,9 +284,12 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     const savedBeneficiaryName = data.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
     const savedBeneficiaryNumber =
       data.firstEstablishmentNumber.trim() || DEFAULT_BENEFICIARY_NUMBER;
-    const usesWatermaster =
-      isWatermasterEstablishmentName(savedBeneficiaryName) &&
-      savedBeneficiaryNumber === DEFAULT_BENEFICIARY_NUMBER;
+    const matchedSaved = SAVED_BENEFICIARY_ESTABLISHMENTS.find(
+      (est) =>
+        areEstablishmentNamesEqual(est.name, savedBeneficiaryName) &&
+        normalizeEstablishmentName(est.establishmentNumber) ===
+          normalizeEstablishmentName(savedBeneficiaryNumber),
+    );
 
     setEditingId(permitId);
     setDraft({
@@ -302,7 +300,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       platformTitle: 'التحقق من تصريح أجير',
       platformSubtitle: 'تم التحقق من التصريح بنجاح.',
     });
-    setBeneficiaryMode(usesWatermaster ? 'watermaster' : 'custom');
+    setBeneficiarySelection(matchedSaved ? matchedSaved.id : 'custom');
     setCreatedSlug(null);
     setAttachedFiles([]);
     setFeedback(null);
@@ -331,10 +329,12 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   }, [allPermits, editingId, mode, trimmedWorkerIdNumber]);
   const isDuplicateWorkerIdNumber = Boolean(duplicateWorkerIdMatch);
 
-  const activeBeneficiaryName =
-    beneficiaryMode === 'watermaster'
-      ? DEFAULT_BENEFICIARY_NAME
-      : draft.firstEstablishmentName.trim();
+  const selectedSavedBeneficiary = SAVED_BENEFICIARY_ESTABLISHMENTS.find(
+    (est) => est.id === beneficiarySelection,
+  );
+  const activeBeneficiaryName = selectedSavedBeneficiary
+    ? selectedSavedBeneficiary.name
+    : draft.firstEstablishmentName.trim();
 
   const isMatchingProviderAndBeneficiary = Boolean(
     draft.secondEstablishmentName.trim() &&
@@ -400,14 +400,12 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     if (!data.birthDate.trim()) return 'يرجى إدخال تاريخ الميلاد.';
     if (!data.secondEstablishmentName.trim()) return 'يرجى إدخال اسم منشأة مقدم الخدمة.';
     if (!data.secondEstablishmentNumber.trim()) return 'يرجى إدخال رقم منشأة مقدم الخدمة.';
-    const finalBeneficiaryName =
-      beneficiaryMode === 'watermaster'
-        ? DEFAULT_BENEFICIARY_NAME
-        : data.firstEstablishmentName.trim();
-    const finalBeneficiaryNumber =
-      beneficiaryMode === 'watermaster'
-        ? DEFAULT_BENEFICIARY_NUMBER
-        : data.firstEstablishmentNumber.trim();
+    const finalBeneficiaryName = selectedSavedBeneficiary
+      ? selectedSavedBeneficiary.name
+      : data.firstEstablishmentName.trim();
+    const finalBeneficiaryNumber = selectedSavedBeneficiary
+      ? selectedSavedBeneficiary.establishmentNumber
+      : data.firstEstablishmentNumber.trim();
     if (!finalBeneficiaryName) return 'يرجى إدخال اسم المنشأة المستفيدة من الخدمة.';
     if (!finalBeneficiaryNumber) return 'يرجى إدخال رقم المنشأة المستفيدة من الخدمة.';
     if (areEstablishmentNamesEqual(data.secondEstablishmentName, finalBeneficiaryName)) {
@@ -428,14 +426,12 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
     const payload: PermitData = {
       ...draft,
-      firstEstablishmentName:
-        beneficiaryMode === 'watermaster'
-          ? DEFAULT_BENEFICIARY_NAME
-          : draft.firstEstablishmentName.trim(),
-      firstEstablishmentNumber:
-        beneficiaryMode === 'watermaster'
-          ? DEFAULT_BENEFICIARY_NUMBER
-          : draft.firstEstablishmentNumber.trim(),
+      firstEstablishmentName: selectedSavedBeneficiary
+        ? selectedSavedBeneficiary.name
+        : draft.firstEstablishmentName.trim(),
+      firstEstablishmentNumber: selectedSavedBeneficiary
+        ? selectedSavedBeneficiary.establishmentNumber
+        : draft.firstEstablishmentNumber.trim(),
       customLogoDataUrl: '',
       platformTitle: 'التحقق من تصريح أجير',
       platformSubtitle: 'تم التحقق من التصريح بنجاح.',
@@ -618,25 +614,6 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'تعذّر حفظ العقود المرفقة.',
-      });
-    }
-  };
-
-  const handleApplyWatermasterToAll = async () => {
-    setFeedback(null);
-    try {
-      const result = await applyWatermasterToAllPermits();
-      setFeedback({
-        type: 'success',
-        text:
-          result.updatedCount > 0
-            ? `تم تحديث ${result.updatedCount} تصريح ليكون المستفيد منها «${DEFAULT_BENEFICIARY_NAME}».`
-            : `جميع التصاريح مسجلة بالفعل على «${DEFAULT_BENEFICIARY_NAME}».`,
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'تعذّر تحديث التصاريح إلى واترماستر.',
       });
     }
   };
@@ -859,21 +836,6 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
               {saving
                 ? 'جاري حفظ العقود...'
                 : `حفظ العقود المرفقة (${pendingImportedCount})`}
-            </span>
-          </button>
-        )}
-
-        {nonWatermasterCount > 0 && (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleApplyWatermasterToAll()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-[#1e7a43] text-sm font-semibold transition-colors cursor-pointer"
-          >
-            <span>
-              {saving
-                ? 'جاري التحديث...'
-                : `تعيين الكل: واترماستر (${nonWatermasterCount})`}
             </span>
           </button>
         )}
@@ -1718,55 +1680,73 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                   بيانات المنشأة المستفيدة من الخدمة (تظهر في ملف PDF) *
                 </h4>
                 <span className="text-[11px] font-semibold text-[#1e7a43] bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
-                  {beneficiaryMode === 'watermaster' ? 'التلقائي: واترماستر' : 'منشأة مخصصة'}
+                  {selectedSavedBeneficiary
+                    ? selectedSavedBeneficiary.isDefault
+                      ? 'التلقائي: واترماستر'
+                      : 'منشأة محفوظة'
+                    : 'منشأة مخصصة'}
                 </span>
               </div>
 
               <div className="p-4 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {SAVED_BENEFICIARY_ESTABLISHMENTS.map((est) => {
+                    const isActive = beneficiarySelection === est.id;
+                    return (
+                      <button
+                        key={est.id}
+                        type="button"
+                        onClick={() => {
+                          setBeneficiarySelection(est.id);
+                          setDraft((prev) => ({
+                            ...prev,
+                            firstEstablishmentName: est.name,
+                            firstEstablishmentNumber: est.establishmentNumber,
+                          }));
+                          if (feedback) setFeedback(null);
+                        }}
+                        className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[#1e7a43] bg-emerald-50 text-[#1e7a43]'
+                            : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
+                        }`}
+                      >
+                        <span className="block truncate">
+                          {est.isDefault ? `${est.name} (تلقائي)` : est.name}
+                        </span>
+                        <span
+                          dir="ltr"
+                          className="block text-[10px] font-mono opacity-80 tabular-nums mt-0.5"
+                        >
+                          {est.establishmentNumber}
+                        </span>
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
                     onClick={() => {
-                      setBeneficiaryMode('watermaster');
-                      setDraft((prev) => ({
-                        ...prev,
-                        firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
-                        firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
-                      }));
+                      setBeneficiarySelection('custom');
                       if (feedback) setFeedback(null);
                     }}
                     className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                      beneficiaryMode === 'watermaster'
-                        ? 'border-[#1e7a43] bg-emerald-50 text-[#1e7a43]'
-                        : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    شركة واترماستر المحدودة (تلقائي)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBeneficiaryMode('custom');
-                      if (feedback) setFeedback(null);
-                    }}
-                    className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                      beneficiaryMode === 'custom'
+                      beneficiarySelection === 'custom'
                         ? 'border-[#0B2240] bg-slate-100 text-[#0B2240]'
                         : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
                     }`}
                   >
-                    تغيير إلى منشأة أخرى
+                    منشأة أخرى (تخصيص)
                   </button>
                 </div>
 
-                {beneficiaryMode === 'watermaster' ? (
+                {selectedSavedBeneficiary ? (
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-gray-800">
                     <div>
                       <span className="block text-[11px] font-semibold text-gray-500 mb-0.5">
                         اسم المنشأة المستفيدة
                       </span>
                       <span className="font-bold text-sm text-gray-950">
-                        {DEFAULT_BENEFICIARY_NAME}
+                        {selectedSavedBeneficiary.name}
                       </span>
                     </div>
                     <div>
@@ -1774,7 +1754,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                         رقم المنشأة
                       </span>
                       <span dir="ltr" className="font-bold text-sm text-gray-950 tabular-nums">
-                        {DEFAULT_BENEFICIARY_NUMBER}
+                        {selectedSavedBeneficiary.establishmentNumber}
                       </span>
                     </div>
                   </div>

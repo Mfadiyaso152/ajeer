@@ -59,8 +59,29 @@ export const PAGE_FIELD_LIMITS = {
   content: 8000,
 } as const;
 
+export interface SavedEstablishmentOption {
+  id: string;
+  name: string;
+  establishmentNumber: string;
+  isDefault?: boolean;
+}
+
 export const DEFAULT_BENEFICIARY_NAME = 'شركة واترماستر المحدودة';
 export const DEFAULT_BENEFICIARY_NUMBER = '1-2902058';
+
+export const SAVED_BENEFICIARY_ESTABLISHMENTS: SavedEstablishmentOption[] = [
+  {
+    id: 'watermaster',
+    name: DEFAULT_BENEFICIARY_NAME,
+    establishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+    isDefault: true,
+  },
+  {
+    id: 'kindico',
+    name: 'مؤسسة كينديكو',
+    establishmentNumber: '26-1681282',
+  },
+];
 
 export function normalizeEstablishmentName(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
