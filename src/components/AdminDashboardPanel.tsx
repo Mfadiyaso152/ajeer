@@ -27,7 +27,6 @@ import { useFirebasePermit } from '../context/FirebasePermitContext';
 import { DEFAULT_PERMIT_DATA } from '../data/defaultPermit';
 import {
   IMPORTED_CONTRACTS_BATCH,
-  isPermitMatchingImportedBatch,
 } from '../data/importedContractsBatch';
 import { BOOTSTRAPPED_ADMIN_EMAIL, FIRESTORE_UPGRADE_URL } from '../lib/firebase';
 import {
@@ -36,6 +35,7 @@ import {
   PERMIT_DATE_PATTERN,
   PERMIT_FIELD_LIMITS,
   PermitData,
+  areEstablishmentNamesEqual,
   isValidPermitSlug,
   isWatermasterEstablishmentName,
 } from '../types/permit';
@@ -126,6 +126,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     updatePermitById,
     deletePermitById,
     syncImportedBatch,
+    applyWatermasterToAllPermits,
     signInWithGoogle,
     signOutUser,
   } = useFirebasePermit();
@@ -133,6 +134,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   const [mode, setMode] = useState<'list' | 'create' | 'edit'>('list');
   const [editingId, setEditingId] = useState<string>(DEFAULT_PERMIT_DATA.permitNumber);
   const [draft, setDraft] = useState<PermitData>(DEFAULT_PERMIT_DATA);
+  const [beneficiaryMode, setBeneficiaryMode] = useState<'watermaster' | 'custom'>('watermaster');
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -144,6 +146,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
+  const [selectedBeneficiary, setSelectedBeneficiary] = useState<string | null>(null);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -160,20 +163,38 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  const beneficiaryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of allPermits) {
+      const name = item.data.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  }, [allPermits]);
+
   const filteredPermits = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const list = query
+    let list = selectedBeneficiary
       ? allPermits.filter((item) => {
-          const d = item.data;
-          return (
-            d.workerName.toLowerCase().includes(query) ||
-            d.permitNumber.toLowerCase().includes(query) ||
-            d.workerIdNumber.toLowerCase().includes(query) ||
-            d.secondEstablishmentName.toLowerCase().includes(query) ||
-            d.firstEstablishmentName.toLowerCase().includes(query)
-          );
+          const name = item.data.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
+          return name === selectedBeneficiary;
         })
       : [...allPermits];
+
+    if (query) {
+      list = list.filter((item) => {
+        const d = item.data;
+        return (
+          d.workerName.toLowerCase().includes(query) ||
+          d.permitNumber.toLowerCase().includes(query) ||
+          d.workerIdNumber.toLowerCase().includes(query) ||
+          d.secondEstablishmentName.toLowerCase().includes(query) ||
+          d.firstEstablishmentName.toLowerCase().includes(query)
+        );
+      });
+    }
 
     list.sort((a, b) => {
       if (sortBy === 'name') {
@@ -186,17 +207,24 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     });
 
     return list;
-  }, [allPermits, searchQuery, sortBy]);
+  }, [allPermits, searchQuery, selectedBeneficiary, sortBy]);
 
   const pendingImportedCount = useMemo(() => {
-    const byId = new Map<string, PermitData>();
-    for (const item of allPermits) {
-      byId.set(item.id, item.data);
-    }
+    const existingIds = new Set(allPermits.map((item) => item.id));
     return IMPORTED_CONTRACTS_BATCH.filter(
-      (contract) => !isPermitMatchingImportedBatch(byId.get(contract.permitNumber), contract),
+      (contract) => !existingIds.has(contract.permitNumber),
     ).length;
   }, [allPermits]);
+
+  const nonWatermasterCount = useMemo(
+    () =>
+      allPermits.filter(
+        (item) =>
+          item.data.firstEstablishmentName.trim() !== DEFAULT_BENEFICIARY_NAME ||
+          item.data.firstEstablishmentNumber.trim() !== DEFAULT_BENEFICIARY_NUMBER,
+      ).length,
+    [allPermits],
+  );
 
   const sortLabel =
     sortBy === 'newest'
@@ -250,6 +278,7 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
       firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
     });
+    setBeneficiaryMode('watermaster');
     setCreatedSlug(null);
     setAttachedFiles([]);
     setFeedback(null);
@@ -257,15 +286,23 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   };
 
   const handleOpenEdit = (permitId: string, data: PermitData) => {
+    const savedBeneficiaryName = data.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
+    const savedBeneficiaryNumber =
+      data.firstEstablishmentNumber.trim() || DEFAULT_BENEFICIARY_NUMBER;
+    const usesWatermaster =
+      isWatermasterEstablishmentName(savedBeneficiaryName) &&
+      savedBeneficiaryNumber === DEFAULT_BENEFICIARY_NUMBER;
+
     setEditingId(permitId);
     setDraft({
       ...data,
-      firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
-      firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+      firstEstablishmentName: savedBeneficiaryName,
+      firstEstablishmentNumber: savedBeneficiaryNumber,
       customLogoDataUrl: '',
       platformTitle: 'التحقق من تصريح أجير',
       platformSubtitle: 'تم التحقق من التصريح بنجاح.',
     });
+    setBeneficiaryMode(usesWatermaster ? 'watermaster' : 'custom');
     setCreatedSlug(null);
     setAttachedFiles([]);
     setFeedback(null);
@@ -294,9 +331,15 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
   }, [allPermits, editingId, mode, trimmedWorkerIdNumber]);
   const isDuplicateWorkerIdNumber = Boolean(duplicateWorkerIdMatch);
 
+  const activeBeneficiaryName =
+    beneficiaryMode === 'watermaster'
+      ? DEFAULT_BENEFICIARY_NAME
+      : draft.firstEstablishmentName.trim();
+
   const isMatchingProviderAndBeneficiary = Boolean(
     draft.secondEstablishmentName.trim() &&
-      isWatermasterEstablishmentName(draft.secondEstablishmentName),
+      activeBeneficiaryName &&
+      areEstablishmentNamesEqual(draft.secondEstablishmentName, activeBeneficiaryName),
   );
 
   const trimmedServiceProviderName = draft.secondEstablishmentName.trim().replace(/\s+/g, ' ');
@@ -357,8 +400,18 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
     if (!data.birthDate.trim()) return 'يرجى إدخال تاريخ الميلاد.';
     if (!data.secondEstablishmentName.trim()) return 'يرجى إدخال اسم منشأة مقدم الخدمة.';
     if (!data.secondEstablishmentNumber.trim()) return 'يرجى إدخال رقم منشأة مقدم الخدمة.';
-    if (isWatermasterEstablishmentName(data.secondEstablishmentName)) {
-      return 'تنبيه: مستحيل تكرار اسم مقدم الخدمة في خانة المنشأة المستفيدة من الخدمة (شركة واترماستر المحدودة)! يرجى تغيير اسم مقدم الخدمة.';
+    const finalBeneficiaryName =
+      beneficiaryMode === 'watermaster'
+        ? DEFAULT_BENEFICIARY_NAME
+        : data.firstEstablishmentName.trim();
+    const finalBeneficiaryNumber =
+      beneficiaryMode === 'watermaster'
+        ? DEFAULT_BENEFICIARY_NUMBER
+        : data.firstEstablishmentNumber.trim();
+    if (!finalBeneficiaryName) return 'يرجى إدخال اسم المنشأة المستفيدة من الخدمة.';
+    if (!finalBeneficiaryNumber) return 'يرجى إدخال رقم المنشأة المستفيدة من الخدمة.';
+    if (areEstablishmentNamesEqual(data.secondEstablishmentName, finalBeneficiaryName)) {
+      return `تنبيه: لا يمكن تكرار اسم مقدم الخدمة في خانة المنشأة المستفيدة من الخدمة (${finalBeneficiaryName})! يرجى تغيير اسم أحد الطرفين.`;
     }
     return null;
   };
@@ -375,8 +428,14 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
 
     const payload: PermitData = {
       ...draft,
-      firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
-      firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+      firstEstablishmentName:
+        beneficiaryMode === 'watermaster'
+          ? DEFAULT_BENEFICIARY_NAME
+          : draft.firstEstablishmentName.trim(),
+      firstEstablishmentNumber:
+        beneficiaryMode === 'watermaster'
+          ? DEFAULT_BENEFICIARY_NUMBER
+          : draft.firstEstablishmentNumber.trim(),
       customLogoDataUrl: '',
       platformTitle: 'التحقق من تصريح أجير',
       platformSubtitle: 'تم التحقق من التصريح بنجاح.',
@@ -519,13 +578,15 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       });
       return;
     }
+    const targetBeneficiaryName =
+      permit.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
     if (
       permit.secondEstablishmentName.trim() &&
-      isWatermasterEstablishmentName(permit.secondEstablishmentName)
+      areEstablishmentNamesEqual(permit.secondEstablishmentName, targetBeneficiaryName)
     ) {
       setFeedback({
         type: 'error',
-        text: 'تنبيه: مستحيل تكرار اسم مقدم الخدمة في خانة المنشأة المستفيدة من الخدمة (شركة واترماستر المحدودة)! يرجى تغيير اسم مقدم الخدمة.',
+        text: `تنبيه: لا يمكن تكرار اسم مقدم الخدمة في خانة المنشأة المستفيدة من الخدمة (${targetBeneficiaryName})! يرجى تغيير اسم أحد الطرفين.`,
       });
       return;
     }
@@ -557,6 +618,25 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'تعذّر حفظ العقود المرفقة.',
+      });
+    }
+  };
+
+  const handleApplyWatermasterToAll = async () => {
+    setFeedback(null);
+    try {
+      const result = await applyWatermasterToAllPermits();
+      setFeedback({
+        type: 'success',
+        text:
+          result.updatedCount > 0
+            ? `تم تحديث ${result.updatedCount} تصريح ليكون المستفيد منها «${DEFAULT_BENEFICIARY_NAME}».`
+            : `جميع التصاريح مسجلة بالفعل على «${DEFAULT_BENEFICIARY_NAME}».`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذّر تحديث التصاريح إلى واترماستر.',
       });
     }
   };
@@ -783,6 +863,21 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
           </button>
         )}
 
+        {nonWatermasterCount > 0 && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleApplyWatermasterToAll()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-[#1e7a43] text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <span>
+              {saving
+                ? 'جاري التحديث...'
+                : `تعيين الكل: واترماستر (${nonWatermasterCount})`}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           disabled={generatingPdfKey !== null || allPermits.length === 0}
@@ -932,17 +1027,26 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                     onClick={() => setFilterMenuOpen((prev) => !prev)}
                     aria-expanded={filterMenuOpen}
                     aria-haspopup="menu"
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs sm:text-sm font-semibold text-gray-800 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap max-w-full ${
+                      selectedBeneficiary
+                        ? 'border-[#1e7a43] bg-emerald-50 text-[#1e7a43] hover:bg-emerald-100'
+                        : 'border-gray-300 bg-white text-gray-800 hover:bg-gray-50'
+                    }`}
                   >
-                    <SlidersHorizontal className="w-4 h-4 text-[#0B2240]" aria-hidden="true" />
-                    <span>فلترة: {sortLabel}</span>
+                    <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate max-w-[220px]">
+                      فلترة: {selectedBeneficiary ?? sortLabel}
+                    </span>
                   </button>
 
                   {filterMenuOpen && (
                     <div
                       role="menu"
-                      className="absolute left-0 sm:left-0 mt-1.5 w-48 rounded-xl border border-gray-200 bg-white shadow-lg py-1.5 z-30"
+                      className="absolute left-0 mt-1.5 w-72 max-h-96 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-lg py-1.5 z-30"
                     >
+                      <div className="px-3.5 pt-1.5 pb-1 text-[11px] font-bold text-gray-400">
+                        الترتيب
+                      </div>
                       {(
                         [
                           { id: 'newest', label: 'الأحدث إضافة' },
@@ -967,8 +1071,60 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                         >
                           <span>{option.label}</span>
                           {sortBy === option.id && (
-                            <Check className="w-3.5 h-3.5 text-[#1e7a43]" aria-hidden="true" />
+                            <Check className="w-3.5 h-3.5 text-[#1e7a43] shrink-0" aria-hidden="true" />
                           )}
+                        </button>
+                      ))}
+
+                      <div className="my-1.5 border-t border-gray-100" />
+                      <div className="px-3.5 pt-1 pb-1 text-[11px] font-bold text-gray-400">
+                        حسب المنشأة المستفيدة
+                      </div>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selectedBeneficiary === null}
+                        onClick={() => {
+                          setSelectedBeneficiary(null);
+                          setFilterMenuOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2 text-right text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          selectedBeneficiary === null
+                            ? 'bg-emerald-50 text-[#1e7a43]'
+                            : 'text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        <span>جميع المنشآت ({allPermits.length})</span>
+                        {selectedBeneficiary === null && (
+                          <Check className="w-3.5 h-3.5 text-[#1e7a43] shrink-0" aria-hidden="true" />
+                        )}
+                      </button>
+
+                      {beneficiaryOptions.map((option) => (
+                        <button
+                          key={option.name}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selectedBeneficiary === option.name}
+                          onClick={() => {
+                            setSelectedBeneficiary(option.name);
+                            setFilterMenuOpen(false);
+                          }}
+                          className={`w-full px-3.5 py-2 text-right text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            selectedBeneficiary === option.name
+                              ? 'bg-emerald-50 text-[#1e7a43]'
+                              : 'text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          <span className="truncate">{option.name}</span>
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] text-gray-500 tabular-nums">
+                              ({option.count})
+                            </span>
+                            {selectedBeneficiary === option.name && (
+                              <Check className="w-3.5 h-3.5 text-[#1e7a43]" aria-hidden="true" />
+                            )}
+                          </span>
                         </button>
                       ))}
                     </div>
@@ -976,22 +1132,45 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                 </div>
               </div>
 
+              {selectedBeneficiary && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
+                  <span>
+                    عرض عقود المنشأة المستفيدة:{' '}
+                    <span className="font-bold">{selectedBeneficiary}</span> ({filteredPermits.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBeneficiary(null)}
+                    className="inline-flex items-center gap-1 text-emerald-800 hover:text-emerald-950 font-semibold cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>إلغاء الفلترة</span>
+                  </button>
+                </div>
+              )}
+
               {filteredPermits.length === 0 ? (
                 <div className="border border-gray-200 rounded-xl p-8 text-center space-y-3 bg-white">
                   <p className="text-sm text-gray-600">
-                    لا توجد تصاريح مطابقة لـ «{searchQuery}».
+                    {searchQuery
+                      ? `لا توجد تصاريح مطابقة لـ «${searchQuery}».`
+                      : `لا توجد تصاريح مسجلة على المنشأة المستفيدة «${selectedBeneficiary ?? ''}».`}
                   </p>
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="px-4 py-2 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedBeneficiary(null);
+                    }}
+                    className="px-4 py-2 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
                   >
                     عرض جميع التصاريح
                   </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {filteredPermits.map((item) => {
+                  {filteredPermits.map((item, index) => {
+                    const displayNumber = filteredPermits.length - index;
                     const fullUrl = getFullPermitUrl(item.id);
                     const isPrimary =
                       item.id === DEFAULT_PERMIT_DATA.permitNumber &&
@@ -1013,15 +1192,22 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                       >
                         <div className="space-y-2">
                           <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <h3 className="text-base font-bold text-gray-950 flex items-center gap-2">
-                                <span>{item.data.workerName}</span>
-                                {isPrimary && (
-                                  <span className="text-[11px] font-semibold text-[#0B2240] bg-slate-100 px-2 py-0.5 rounded">
-                                    التصريح الأساسي
-                                  </span>
-                                )}
-                              </h3>
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <span
+                                aria-label={`عقد رقم ${displayNumber}`}
+                                className="inline-flex items-center justify-center min-w-[28px] h-7 px-2 rounded-lg bg-[#0B2240] text-white text-xs font-bold tabular-nums shrink-0 mt-0.5"
+                              >
+                                {displayNumber}
+                              </span>
+                              <div className="min-w-0">
+                                <h3 className="text-base font-bold text-gray-950 flex flex-wrap items-center gap-2">
+                                  <span>{item.data.workerName}</span>
+                                  {isPrimary && (
+                                    <span className="text-[11px] font-semibold text-[#0B2240] bg-slate-100 px-2 py-0.5 rounded">
+                                      التصريح الأساسي
+                                    </span>
+                                  )}
+                                </h3>
                               <p className="text-xs text-gray-500 mt-0.5">
                                 رقم الهوية:{' '}
                                 <span dir="ltr" className="font-semibold text-gray-800 tabular-nums">
@@ -1031,10 +1217,11 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                                 رقم التصريح:{' '}
                                 <span className="font-semibold text-gray-800">
                                   {item.data.permitNumber}
-                                </span>
-                              </p>
+                                  </span>
+                                </p>
+                              </div>
                             </div>
-                            <span className="text-xs font-semibold text-[#1e7a43]">
+                            <span className="text-xs font-semibold text-[#1e7a43] shrink-0">
                               {item.data.verificationStatus}
                             </span>
                           </div>
@@ -1531,29 +1718,121 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                   بيانات المنشأة المستفيدة من الخدمة (تظهر في ملف PDF) *
                 </h4>
                 <span className="text-[11px] font-semibold text-[#1e7a43] bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
-                  تلقائي لجميع العقود
+                  {beneficiaryMode === 'watermaster' ? 'التلقائي: واترماستر' : 'منشأة مخصصة'}
                 </span>
               </div>
 
               <div className="p-4 space-y-3">
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-gray-800">
-                  <div>
-                    <span className="block text-[11px] font-semibold text-gray-500 mb-0.5">
-                      اسم المنشأة المستفيدة
-                    </span>
-                    <span className="font-bold text-sm text-gray-950">
-                      {DEFAULT_BENEFICIARY_NAME}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-semibold text-gray-500 mb-0.5">
-                      رقم المنشأة
-                    </span>
-                    <span dir="ltr" className="font-bold text-sm text-gray-950 tabular-nums">
-                      {DEFAULT_BENEFICIARY_NUMBER}
-                    </span>
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBeneficiaryMode('watermaster');
+                      setDraft((prev) => ({
+                        ...prev,
+                        firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
+                        firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+                      }));
+                      if (feedback) setFeedback(null);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      beneficiaryMode === 'watermaster'
+                        ? 'border-[#1e7a43] bg-emerald-50 text-[#1e7a43]'
+                        : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
+                    }`}
+                  >
+                    شركة واترماستر المحدودة (تلقائي)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBeneficiaryMode('custom');
+                      if (feedback) setFeedback(null);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      beneficiaryMode === 'custom'
+                        ? 'border-[#0B2240] bg-slate-100 text-[#0B2240]'
+                        : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
+                    }`}
+                  >
+                    تغيير إلى منشأة أخرى
+                  </button>
                 </div>
+
+                {beneficiaryMode === 'watermaster' ? (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-gray-800">
+                    <div>
+                      <span className="block text-[11px] font-semibold text-gray-500 mb-0.5">
+                        اسم المنشأة المستفيدة
+                      </span>
+                      <span className="font-bold text-sm text-gray-950">
+                        {DEFAULT_BENEFICIARY_NAME}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] font-semibold text-gray-500 mb-0.5">
+                        رقم المنشأة
+                      </span>
+                      <span dir="ltr" className="font-bold text-sm text-gray-950 tabular-nums">
+                        {DEFAULT_BENEFICIARY_NUMBER}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                    <div>
+                      <label htmlFor="firstEstablishmentName" className={labelClass}>
+                        اسم المنشأة المستفيدة *
+                      </label>
+                      <input
+                        id="firstEstablishmentName"
+                        type="text"
+                        required
+                        maxLength={PERMIT_FIELD_LIMITS.firstEstablishmentName}
+                        value={draft.firstEstablishmentName}
+                        onChange={(e) => updateField('firstEstablishmentName', e.target.value)}
+                        className={`${inputClass} ${
+                          isMatchingProviderAndBeneficiary
+                            ? 'border-red-500 bg-red-50/40 focus:border-red-600'
+                            : ''
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="firstEstablishmentNumber"
+                          className="text-xs font-semibold text-gray-700"
+                        >
+                          رقم المنشأة المستفيدة *
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateField(
+                              'firstEstablishmentNumber',
+                              generateRandomEstablishmentNumber(),
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-[#1e7a43] hover:bg-emerald-100 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                        >
+                          <Shuffle className="w-3 h-3" aria-hidden="true" />
+                          <span>تلقائي</span>
+                        </button>
+                      </div>
+                      <input
+                        id="firstEstablishmentNumber"
+                        type="text"
+                        dir="ltr"
+                        required
+                        maxLength={PERMIT_FIELD_LIMITS.firstEstablishmentNumber}
+                        value={draft.firstEstablishmentNumber}
+                        onChange={(e) => updateField('firstEstablishmentNumber', e.target.value)}
+                        className={`${inputClass} tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {isMatchingProviderAndBeneficiary && (
                   <div
@@ -1562,8 +1841,8 @@ export const AdminDashboardPanel: React.FC<AdminDashboardPanelProps> = ({ onNavi
                   >
                     <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" aria-hidden="true" />
                     <span>
-                      تنبيه: مستحيل تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (
-                      {DEFAULT_BENEFICIARY_NAME})! يرجى تغيير اسم مقدم الخدمة.
+                      تنبيه: لا يمكن تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (
+                      {activeBeneficiaryName})! يرجى تغيير اسم أحد الطرفين.
                     </span>
                   </div>
                 )}

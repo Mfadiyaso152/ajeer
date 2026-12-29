@@ -75,6 +75,14 @@ export function isWatermasterEstablishmentName(value: string): boolean {
   );
 }
 
+export function areEstablishmentNamesEqual(first: string, second: string): boolean {
+  const normFirst = normalizeEstablishmentName(first);
+  const normSecond = normalizeEstablishmentName(second);
+  if (!normFirst || !normSecond) return false;
+  if (normFirst === normSecond) return true;
+  return isWatermasterEstablishmentName(first) && isWatermasterEstablishmentName(second);
+}
+
 export function sanitizePermitPayload(raw: PermitData): PermitData {
   const trimClamp = (value: string, max: number, fallback: string): string => {
     const trimmed = value.trim();
@@ -86,6 +94,17 @@ export function sanitizePermitPayload(raw: PermitData): PermitData {
     const trimmed = value.trim();
     return PERMIT_DATE_PATTERN.test(trimmed) ? trimmed : fallback;
   };
+
+  const firstEstablishmentName = trimClamp(
+    raw.firstEstablishmentName,
+    PERMIT_FIELD_LIMITS.firstEstablishmentName,
+    DEFAULT_BENEFICIARY_NAME,
+  );
+  const firstEstablishmentNumber = trimClamp(
+    raw.firstEstablishmentNumber,
+    PERMIT_FIELD_LIMITS.firstEstablishmentNumber,
+    DEFAULT_BENEFICIARY_NUMBER,
+  );
 
   const secondEstablishmentName = trimClamp(
     raw.secondEstablishmentName,
@@ -114,8 +133,8 @@ export function sanitizePermitPayload(raw: PermitData): PermitData {
     occupation: trimClamp(raw.occupation, PERMIT_FIELD_LIMITS.occupation, 'مندوب مبيعات'),
     gender: trimClamp(raw.gender, PERMIT_FIELD_LIMITS.gender, 'ذكر'),
     birthDate: validDateOrFallback(raw.birthDate, '1992-05-15'),
-    firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
-    firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+    firstEstablishmentName,
+    firstEstablishmentNumber,
     secondEstablishmentName,
     secondEstablishmentNumber,
     customLogoDataUrl:

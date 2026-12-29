@@ -35,8 +35,8 @@ import {
   DEFAULT_BENEFICIARY_NAME,
   DEFAULT_BENEFICIARY_NUMBER,
   PermitData,
+  areEstablishmentNamesEqual,
   isValidPermitSlug,
-  isWatermasterEstablishmentName,
   sanitizePermitPayload,
 } from '../types/permit';
 
@@ -76,6 +76,10 @@ interface FirebasePermitContextValue {
   syncImportedBatch: (
     contracts?: PermitData[],
   ) => Promise<{ savedCount: number; alreadySyncedCount: number }>;
+  applyWatermasterToAllPermits: () => Promise<{
+    updatedCount: number;
+    alreadyWatermasterCount: number;
+  }>;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   submitSupportInquiry: (serviceTopic: string, message: string) => Promise<boolean>;
@@ -330,10 +334,14 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         );
       }
 
+      const cleanBeneficiaryName =
+        nextData.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
+      const cleanBeneficiaryNumber =
+        nextData.firstEstablishmentNumber.trim() || DEFAULT_BENEFICIARY_NUMBER;
       const cleanProviderName = nextData.secondEstablishmentName.trim();
-      if (cleanProviderName && isWatermasterEstablishmentName(cleanProviderName)) {
+      if (cleanProviderName && areEstablishmentNamesEqual(cleanProviderName, cleanBeneficiaryName)) {
         throw new Error(
-          'تنبيه: مستحيل تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (شركة واترماستر المحدودة)! يرجى تغيير اسم مقدم الخدمة.',
+          `تنبيه: لا يمكن تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (${cleanBeneficiaryName})! يرجى تغيير اسم أحد الطرفين.`,
         );
       }
 
@@ -363,8 +371,8 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         const sanitized = sanitizePermitPayload({
           ...nextData,
           permitNumber: slug,
-          firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
-          firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+          firstEstablishmentName: cleanBeneficiaryName,
+          firstEstablishmentNumber: cleanBeneficiaryNumber,
         });
         await withWriteTimeout(
           setDoc(doc(db, 'permits', slug), {
@@ -448,10 +456,14 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         );
       }
 
+      const cleanBeneficiaryName =
+        nextData.firstEstablishmentName.trim() || DEFAULT_BENEFICIARY_NAME;
+      const cleanBeneficiaryNumber =
+        nextData.firstEstablishmentNumber.trim() || DEFAULT_BENEFICIARY_NUMBER;
       const cleanProviderName = nextData.secondEstablishmentName.trim();
-      if (cleanProviderName && isWatermasterEstablishmentName(cleanProviderName)) {
+      if (cleanProviderName && areEstablishmentNamesEqual(cleanProviderName, cleanBeneficiaryName)) {
         throw new Error(
-          'تنبيه: مستحيل تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (شركة واترماستر المحدودة)! يرجى تغيير اسم مقدم الخدمة.',
+          `تنبيه: لا يمكن تكرار اسم مقدم الخدمة في المنشأة المستفيدة من الخدمة (${cleanBeneficiaryName})! يرجى تغيير اسم أحد الطرفين.`,
         );
       }
 
@@ -475,8 +487,8 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         const sanitized = sanitizePermitPayload({
           ...nextData,
           permitNumber: nextSlug,
-          firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
-          firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+          firstEstablishmentName: cleanBeneficiaryName,
+          firstEstablishmentNumber: cleanBeneficiaryNumber,
         });
 
         if (nextSlug !== permitId) {
@@ -695,6 +707,74 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
     });
   }, [isAdmin, user, loadingPermitsList, quotaError, syncImportedBatch]);
 
+  const applyWatermasterToAllPermits = useCallback(async (): Promise<{
+    updatedCount: number;
+    alreadyWatermasterCount: number;
+  }> => {
+    if (!user || user.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+      throw new Error('الدخول والتعديل مصرح به فقط لحساب mfb.15.f@gmail.com.');
+    }
+    if (quotaError) {
+      throw new Error(quotaError);
+    }
+
+    const toUpdate = allPermits.filter(
+      (item) =>
+        item.data.firstEstablishmentName.trim() !== DEFAULT_BENEFICIARY_NAME ||
+        item.data.firstEstablishmentNumber.trim() !== DEFAULT_BENEFICIARY_NUMBER,
+    );
+
+    if (toUpdate.length === 0) {
+      return { updatedCount: 0, alreadyWatermasterCount: allPermits.length };
+    }
+
+    setSaving(true);
+    try {
+      const batch = writeBatch(db);
+      const updatedMap = new Map<string, PermitData>();
+      for (const item of toUpdate) {
+        const nextPermit = sanitizePermitPayload({
+          ...item.data,
+          firstEstablishmentName: DEFAULT_BENEFICIARY_NAME,
+          firstEstablishmentNumber: DEFAULT_BENEFICIARY_NUMBER,
+        });
+        updatedMap.set(item.id, nextPermit);
+        batch.set(doc(db, 'permits', item.id), {
+          ...nextPermit,
+          updatedAt: serverTimestamp(),
+          updatedBy: user.uid,
+        });
+      }
+      await withWriteTimeout(batch.commit());
+
+      updatedMap.forEach((nextPermit, id) => {
+        permitCacheRef.current.set(id, nextPermit);
+      });
+      setAllPermits((prev) =>
+        prev.map((item) => {
+          const nextPermit = updatedMap.get(item.id);
+          return nextPermit ? { ...item, data: nextPermit } : item;
+        }),
+      );
+      setQuotaError(null);
+      return {
+        updatedCount: toUpdate.length,
+        alreadyWatermasterCount: allPermits.length - toUpdate.length,
+      };
+    } catch (error) {
+      if (error instanceof Error && error.message === WRITE_TIMEOUT_MESSAGE) {
+        setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+        throw error;
+      }
+      if (isQuotaExceededError(error)) {
+        setQuotaError(QUOTA_EXCEEDED_USER_MESSAGE);
+      }
+      handleFirestoreError(error, OperationType.WRITE, 'permits/watermaster-batch');
+    } finally {
+      setSaving(false);
+    }
+  }, [allPermits, quotaError, user]);
+
   const retryQuotaConnection = useCallback(async () => {
     setQuotaError(null);
     await refreshAllPermits();
@@ -767,6 +847,7 @@ export const FirebasePermitProvider: React.FC<{ children: React.ReactNode }> = (
         updatePermitById,
         deletePermitById,
         syncImportedBatch,
+        applyWatermasterToAllPermits,
         signInWithGoogle,
         signOutUser,
         submitSupportInquiry,
